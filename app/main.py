@@ -1,0 +1,297 @@
+"""Servidor de Casi Tú 3D: panel interno para los socios y seguimiento público para el cliente.
+
+Arrancar en local:  .venv/Scripts/python -m uvicorn app.main:app --reload
+"""
+import json
+import logging
+import time
+from contextlib import asynccontextmanager
+from datetime import date
+from typing import Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.sessions import SessionMiddleware
+
+from . import auth, config, db, fechas, shopify
+
+log = logging.getLogger("casitu3d")
+FASES = ["Revisar modelo", "Imprimiendo", "Pintando", "Por enviar", "Enviado"]
+ESTATICOS = config.BASE / "static"
+
+
+@asynccontextmanager
+async def arranque(_app):
+    db.iniciar()
+    # Usuario del taller definido en variables de Railway (PANEL_USUARIO y PANEL_CLAVE_HASH).
+    if config.PANEL_USUARIO and config.PANEL_CLAVE_HASH:
+        db.crear_usuario(config.PANEL_USUARIO, config.PANEL_NOMBRE, config.PANEL_CLAVE_HASH)
+    yield
+
+
+app = FastAPI(title="Casi Tú 3D", lifespan=arranque, docs_url=None, redoc_url=None)
+app.add_middleware(SessionMiddleware, secret_key=config.SECRET_KEY, https_only=config.PRODUCCION,
+                   same_site="lax", max_age=30 * 86400, session_cookie="casitu3d")
+
+
+# --- Sesión ---------------------------------------------------------------
+def socio(request: Request) -> dict:
+    s = request.session
+    if not s.get("usuario") or s.get("exp", 0) < time.time():
+        request.session.clear()
+        raise HTTPException(401, "Inicia sesión")
+    return {"usuario": s["usuario"], "nombre": s["nombre"]}
+
+
+class Login(BaseModel):
+    usuario: str = Field(max_length=60)
+    clave: str = Field(max_length=200)
+    recordar: bool = False
+
+
+@app.post("/api/login")
+def login(datos: Login, request: Request):
+    ip = request.client.host if request.client else "?"
+    if auth.bloqueado(ip):
+        raise HTTPException(429, "Demasiados intentos. Espera unos minutos.")
+    u = db.obtener_usuario(datos.usuario.strip())
+    if not u or not auth.comprobar(datos.clave, u["hash"]):
+        auth.fallo(ip)
+        raise HTTPException(401, "Usuario o contraseña incorrectos.")
+    auth.limpiar(ip)
+    request.session.update(usuario=u["usuario"], nombre=u["nombre"],
+                           exp=time.time() + (30 * 86400 if datos.recordar else 12 * 3600))
+    return {"nombre": u["nombre"]}
+
+
+@app.post("/api/logout")
+def logout(request: Request):
+    request.session.clear()
+    return {"ok": True}
+
+
+@app.get("/api/yo")
+def yo(u: dict = Depends(socio)):
+    return u
+
+
+# --- Pedidos (panel) ------------------------------------------------------
+@app.get("/api/pedidos")
+def pedidos(_: dict = Depends(socio)):
+    return db.listar_pedidos()
+
+
+class Cambio(BaseModel):
+    fase: int | None = Field(default=None, ge=0, le=4)
+    oculto: bool | None = None
+    modelo: Literal["generando", "revisar", "aprobado"] | None = None
+    nota: str | None = Field(default=None, max_length=2000)
+    seguimiento: str | None = Field(default=None, max_length=100)
+
+
+@app.patch("/api/pedidos/{pedido_id}")
+def cambiar_pedido(pedido_id: int, cambio: Cambio, u: dict = Depends(socio)):
+    p = db.obtener_pedido(pedido_id)
+    if not p:
+        raise HTTPException(404, "Ese pedido no existe")
+    c = cambio.model_dump(exclude_none=True)
+    notas = []
+    if "fase" in c and c["fase"] != p["fase"]:
+        if c["fase"] == 0 and not p["personalizado"]:
+            raise HTTPException(400, "Los pedidos de catálogo no tienen modelo que revisar")
+        if c["fase"] >= 1 and p["modelo"] == "revisar":
+            c["modelo"] = "aprobado"
+            notas.append("Modelo aprobado")
+        if c["fase"] < 4:
+            c["oculto"] = False
+            c["enviado_el"] = None
+        else:
+            c["enviado_el"] = date.today().isoformat()
+        notas.append("Marcado como enviado" if c["fase"] == 4 else f"Pasó a {FASES[c['fase']]}")
+    if "oculto" in c and c["oculto"] != p["oculto"] and "fase" not in cambio.model_fields_set:
+        notas.append("Entregado y ocultado" if c["oculto"] else "Vuelto a mostrar")
+    if "nota" in c and c["nota"] != p["nota"]:
+        notas.append("Nota actualizada")
+    if "seguimiento" in c and c["seguimiento"] != p["seguimiento"]:
+        notas.append(f"Número de seguimiento: {c['seguimiento']}")
+    db.actualizar_pedido(pedido_id, c)
+    for n in notas:
+        db.anotar(pedido_id, n, u["nombre"])
+    aviso = ""
+    if c.get("fase") in (1, 2) and c["fase"] != p["fase"]:
+        # Mientras se genera/revisa el modelo no se toca Shopify; al imprimir pasa a "En curso".
+        aviso = sincronizar_en_curso(pedido_id, c["fase"])
+    elif c.get("fase") in (3, 4) or ("seguimiento" in c and p["fase"] == 4):
+        aviso = sincronizar_shopify(pedido_id)
+    return {**db.obtener_pedido(pedido_id), "aviso": aviso}
+
+
+def sincronizar_en_curso(pedido_id: int, fase: int) -> str:
+    """Imprimiendo / Pintando -> 'En curso' en Shopify. Si falla, no bloquea el panel."""
+    p = db.obtener_pedido(pedido_id)
+    if not p["shopify_id"] or p["shopify_enviado"] or not shopify.configurado():
+        return ""
+    try:
+        shopify.reportar_fase(p["shopify_id"], fase)
+    except Exception as e:
+        log.warning("No se pudo poner En curso en Shopify el pedido %s: %s", pedido_id, e)
+        return f"Guardado aquí, pero Shopify no se actualizó: {e}"
+    return ""
+
+
+def sincronizar_shopify(pedido_id: int) -> str:
+    """Por enviar -> 'Preparado' en Shopify (sin avisar todavía al cliente).
+    Enviado -> se añade el nº de seguimiento y Shopify manda al cliente el correo de envío."""
+    p = db.obtener_pedido(pedido_id)
+    if not p["shopify_id"] or p["fase"] < 3:
+        return ""
+    if not shopify.configurado():
+        return "" if p["shopify_enviado"] else "Shopify no está conectado: márcalo como Preparado en Shopify a mano."
+    transportista, numero = db.ajustes()["transportista"], p["seguimiento"]
+    try:
+        if not p["shopify_enviado"]:
+            avisar = p["fase"] == 4 and bool(numero)
+            fid = shopify.marcar_preparado(p["shopify_id"], numero, transportista, avisar=avisar)
+            db.actualizar_pedido(pedido_id, {"shopify_enviado": 1, "shopify_fulfillment": fid,
+                                             "shopify_seguimiento": numero if avisar else ""})
+            db.anotar(pedido_id, "Marcado como Preparado en Shopify" + (" y avisado el cliente" if avisar else ""),
+                      "Shopify")
+        elif p["fase"] == 4 and numero and numero != p["shopify_seguimiento"] and p["shopify_fulfillment"]:
+            shopify.anadir_seguimiento(p["shopify_fulfillment"], numero, transportista)
+            db.actualizar_pedido(pedido_id, {"shopify_seguimiento": numero})
+            db.anotar(pedido_id, "Nº de seguimiento enviado al cliente desde Shopify", "Shopify")
+    except Exception as e:
+        log.exception("No se pudo actualizar Shopify para el pedido %s", pedido_id)
+        db.anotar(pedido_id, "No se pudo actualizar Shopify", "Sistema")
+        return f"Guardado aquí, pero Shopify dio un error: {e}. Puedes reintentarlo desde la ficha."
+    return ""
+
+
+@app.post("/api/pedidos/{pedido_id}/shopify-sincronizar")
+def reintentar_shopify(pedido_id: int, _: dict = Depends(socio)):
+    p = db.obtener_pedido(pedido_id)
+    if not p or p["fase"] < 3:
+        raise HTTPException(400, "Solo se sincronizan con Shopify pedidos por enviar o enviados")
+    aviso = sincronizar_shopify(pedido_id)
+    if aviso:
+        raise HTTPException(502, aviso)
+    return db.obtener_pedido(pedido_id)
+
+
+# --- Ajustes --------------------------------------------------------------
+class Ajustes(BaseModel):
+    plazo_min: int = Field(ge=1, le=90)
+    plazo_max: int = Field(ge=1, le=90)
+    transporte_min: int = Field(ge=0, le=30)
+    transporte_max: int = Field(ge=0, le=30)
+    transportista: str = Field(max_length=60)
+
+
+@app.get("/api/ajustes")
+def ver_ajustes(_: dict = Depends(socio)):
+    return db.ajustes()
+
+
+@app.put("/api/ajustes")
+def cambiar_ajustes(a: Ajustes, _: dict = Depends(socio)):
+    if a.plazo_min > a.plazo_max or a.transporte_min > a.transporte_max:
+        raise HTTPException(400, "El mínimo no puede ser mayor que el máximo")
+    db.guardar_ajustes(a.model_dump())
+    return db.ajustes()
+
+
+# --- Shopify --------------------------------------------------------------
+@app.post("/webhooks/shopify")
+async def webhook_shopify(request: Request):
+    cuerpo = await request.body()
+    if not shopify.firma_valida(cuerpo, request.headers.get("X-Shopify-Hmac-Sha256")):
+        raise HTTPException(401, "Firma no válida")
+    tema = request.headers.get("X-Shopify-Topic", "")
+    o = json.loads(cuerpo)
+    try:
+        if tema == "orders/create" and not o.get("cancelled_at"):
+            shopify.guardar(*shopify.desde_webhook(o), origen="Pedido recibido de Shopify")
+        elif tema == "orders/cancelled":
+            shopify.marcar_cancelado(o)
+    except Exception:
+        log.exception("No se pudo procesar el webhook %s del pedido %s", tema, o.get("name"))
+        raise HTTPException(500, "Error procesando el pedido")   # Shopify lo reintentará
+    return {"ok": True}
+
+
+@app.get("/api/shopify/estado")
+def estado_shopify(_: dict = Depends(socio)):
+    return {"configurado": shopify.configurado(), "tienda": config.SHOPIFY_TIENDA}
+
+
+@app.post("/api/shopify/importar")
+def importar_shopify(_: dict = Depends(socio)):
+    if not shopify.configurado():
+        raise HTTPException(400, "Shopify todavía no está conectado")
+    try:
+        nuevos, vistos = shopify.importar_abiertos()
+    except Exception as e:
+        log.exception("Fallo al importar de Shopify")
+        raise HTTPException(502, f"No se pudo hablar con Shopify: {e}")
+    return {"nuevos": nuevos, "abiertos": vistos}
+
+
+# --- Seguimiento público --------------------------------------------------
+PASOS_CLIENTE = ["Pedido recibido", "Diseñando tu figura", "Imprimiendo", "Pintando", "Preparando el envío", "Enviado"]
+
+
+def vista_cliente(p: dict, hoy: date | None = None) -> dict:
+    """Lo único que ve el cliente: nombre de pila, lo que pidió, en qué paso va y las fechas.
+    Nunca apellidos, email, dirección ni fotos."""
+    hoy = hoy or date.today()
+    a = db.ajustes()
+    pasos = PASOS_CLIENTE if p["personalizado"] else [x for x in PASOS_CLIENTE if x != "Diseñando tu figura"]
+    actual = PASOS_CLIENTE[p["fase"] + 1]
+    i = pasos.index(actual)
+    est = fechas.estimacion(p["fase"], date.fromisoformat(p["envio_desde"]), date.fromisoformat(p["envio_hasta"]),
+                            date.fromisoformat(p["enviado_el"]) if p["enviado_el"] else None,
+                            hoy, int(a["transporte_min"]), int(a["transporte_max"]))
+    return {
+        "numero": p["id"],
+        "nombre": (p["nombre"] or "").split(" ")[0],
+        "productos": [{"producto": l["producto"], "variante": l["variante"], "cantidad": l["cantidad"]}
+                      for l in p["lineas"]],
+        "pasos": [{"nombre": n, "estado": "hecho" if k < i else "actual" if k == i else "pendiente"}
+                  for k, n in enumerate(pasos)],
+        "enviado": p["fase"] == 4,
+        "envio": {"desde": est["envio_desde"].isoformat(), "hasta": est["envio_hasta"].isoformat()},
+        "llegada": {"desde": est["llegada_desde"].isoformat(), "hasta": est["llegada_hasta"].isoformat()},
+        "transportista": a["transportista"] if p["fase"] == 4 else "",
+        "seguimiento": p["seguimiento"] if p["fase"] == 4 else "",
+    }
+
+
+@app.get("/api/seguimiento/{numero}")
+def seguimiento(numero: str):
+    n = numero.strip().lstrip("#")
+    p = db.obtener_pedido(int(n)) if n.isdigit() else None
+    if not p:
+        raise HTTPException(404, "No encontramos ningún pedido con ese número")
+    return vista_cliente(p)
+
+
+@app.get("/seguimiento")
+@app.get("/seguimiento/{numero}")
+def pagina_seguimiento(numero: str = ""):
+    return FileResponse(ESTATICOS / "seguimiento.html")
+
+
+# --- Páginas --------------------------------------------------------------
+@app.get("/salud")
+def salud():
+    return {"ok": True}
+
+
+@app.get("/")
+def inicio():
+    return RedirectResponse("/panel/")
+
+
+app.mount("/panel", StaticFiles(directory=ESTATICOS / "panel", html=True), name="panel")

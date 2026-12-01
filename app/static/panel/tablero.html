@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Casi Tú 3D — Tablero</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+<style>
+.board{display:grid;grid-template-columns:repeat(5,minmax(210px,1fr));gap:14px;overflow-x:auto;padding-bottom:8px}
+.col{display:flex;flex-direction:column;gap:10px;min-height:360px;border-radius:12px;padding:4px;transition:background .15s}
+.col.over{background:rgba(45,91,255,.07);outline:2px dashed rgba(45,91,255,.35);outline-offset:-2px}
+.col-head{padding:0 4px 4px}
+.col-head .spool{height:4px;border-radius:4px;background:var(--pc);margin-bottom:10px}
+.col-head div{display:flex;justify-content:space-between;align-items:baseline}
+.col-head h2{font-family:var(--f-display);font-size:15px;font-weight:700;margin:0}
+.col-head span{color:var(--faint);font-weight:500}
+.col-head p{margin:2px 0 0;font-size:12px;color:var(--faint)}
+.empty{color:var(--faint);font-size:12.5px;padding:18px 8px;text-align:center;border:1px dashed var(--line);border-radius:10px;background:rgba(255,255,255,.5);margin:0}
+.card{cursor:grab}
+.card.dragging{opacity:.4}
+.card.is-hidden{opacity:.7;border-style:dashed}
+.tag-hidden{color:var(--muted);background:var(--plate);margin-left:4px}
+#filters{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:26px}
+#filters .filters{margin:0;align-items:stretch}
+.flabel{display:flex;align-items:center;padding:0 4px 0 14px;font-size:12px;font-weight:600;color:var(--faint)}
+#filters .flabel + button{border-left:0}
+</style>
+</head>
+<body data-page="tablero">
+<div class="app">
+  <aside class="side" id="side"></aside>
+  <main class="main dots">
+    <div class="head">
+      <div><h1>Tablero</h1><p class="today" id="today"></p></div>
+      <div class="tools">
+        <label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="q" type="search" placeholder="Buscar por cliente o número" aria-label="Buscar pedidos"></label>
+        <button class="btn btn-dark" id="traer">Traer pedidos de Shopify</button>
+      </div>
+    </div>
+    <div id="filters"></div>
+    <div class="board" id="board"></div>
+  </main>
+</div>
+<script src="app.js"></script>
+<script>
+const AYUDA = ['Meshy ya los ha generado', 'En la impresora', 'A mano', 'Empaquetar y etiquetar', 'Ocúltalos cuando lleguen bien'];
+// Qué pedidos se ven en el tablero
+const VISTAS = [
+  {k:'visibles', n:'Tablero', f:p=>!p.oculto},
+  {k:'pendientes', n:'Pendientes', f:p=>p.fase<4},
+  {k:'enviados', n:'Enviados', c:'#12805C', f:p=>p.fase===4 && !p.oculto},
+  {k:'ocultos', n:'Ocultos', c:'var(--faint)', f:p=>!!p.oculto},
+  {k:'todos', n:'Todos', f:()=>true}
+];
+// Atajos para lo urgente
+const URGENTES = [
+  {k:'hoy', n:'Vencen hoy', c:'var(--soon)', f:p=>p.fase<4 && dias(p.limite)===0},
+  {k:'tarde', n:'Atrasados', c:'var(--late)', f:p=>p.fase<4 && dias(p.limite)<0},
+  {k:'revisar', n:'Por revisar', c:'#7C3AED', f:p=>p.modelo==='revisar'}
+];
+const FILTROS = [...VISTAS, ...URGENTES];
+let filtro = 'visibles', busqueda = '';
+
+window.renderPagina = function(){
+  pintarMenu();
+  const a = activos(), hoy = a.filter(p=>dias(p.limite)===0).length, tarde = a.filter(p=>dias(p.limite)<0).length, rev = pedidos.filter(p=>p.modelo==='revisar').length;
+  document.getElementById('today').innerHTML = `${hoyTexto()}. <strong>${hoy} ${hoy===1?'pedido tiene':'pedidos tienen'} que salir hoy</strong>${tarde?` y ${tarde} ${tarde===1?'va':'van'} con retraso`:''}. ${rev?`Tenéis ${rev} ${rev===1?'modelo':'modelos'} esperando revisión.`:''}`;
+  const seg = (lista, label) => `<div class="filters" role="group" aria-label="${label}"><span class="flabel">${label}</span>${lista.map(f =>
+    `<button data-f="${f.k}" aria-pressed="${filtro===f.k}" style="--c:${f.c||'var(--ink)'}"><b>${pedidos.filter(f.f).length}</b>${f.n}</button>`).join('')}</div>`;
+  document.getElementById('filters').innerHTML = seg(VISTAS, 'Ver') + seg(URGENTES, 'Urgente');
+  const fx = FILTROS.find(f=>f.k===filtro), q = busqueda.trim().toLowerCase().replace('#','');
+  const ver = p => fx.f(p) && (!q || p.cliente.toLowerCase().includes(q) || String(p.id).includes(q));
+  document.getElementById('board').innerHTML = FASES.map((fs,i) => {
+    const lista = pedidos.filter(p=>p.fase===i && ver(p)).sort((a,b)=>a.limite.localeCompare(b.limite));
+    return `<section class="col" data-fase="${i}" aria-label="${fs.n}">
+      <div class="col-head" style="--pc:${fs.c}"><div class="spool"></div><div><h2>${fs.n}</h2><span>${lista.length}</span></div><p>${AYUDA[i]}</p></div>
+      ${lista.map(card).join('') || '<p class="empty">Suelta aquí un pedido</p>'}
+    </section>`;
+  }).join('');
+};
+function card(p){
+  const pl = plazo(p);
+  return `<article class="card ${pl.k==='sent'?'sent':''} ${p.oculto?'is-hidden':''}" draggable="true" tabindex="0" data-id="${p.id}" style="--u:${pl.u}" aria-label="Pedido ${p.id} de ${esc(p.cliente)}">
+    <header><h3>${esc(p.cliente)}</h3><span class="num">#${p.id}</span></header>
+    <p class="prod">${esc(p.producto)}</p>
+    <p class="plazo"><strong>${pl.txt}</strong><span>${fecha(p.limite)}</span></p>
+    ${p.custom && p.fase<4 ? '<span class="tag">Personalizada</span>' : ''}
+    ${p.oculto ? '<span class="tag tag-hidden">Oculto</span>' : ''}
+    ${botonAccion(p)}
+  </article>`;
+}
+
+const board = document.getElementById('board');
+document.getElementById('traer').onclick = async e => {
+  const b = e.currentTarget; b.disabled = true; b.textContent = 'Trayendo pedidos…';
+  try {
+    const r = await api('/api/shopify/importar', {method:'POST'});
+    await cargar(); renderPagina();
+    toast(r.nuevos ? `${r.nuevos} ${r.nuevos===1?'pedido nuevo':'pedidos nuevos'} de Shopify` : 'Todo al día: no hay pedidos nuevos en Shopify');
+  } catch (ex) { toast(ex.message); }
+  b.disabled = false; b.textContent = 'Traer pedidos de Shopify';
+};
+document.getElementById('filters').onclick = e => { const b = e.target.closest('button'); if (!b) return; filtro = filtro===b.dataset.f ? 'visibles' : b.dataset.f; renderPagina(); };
+document.getElementById('q').oninput = e => { busqueda = e.target.value; renderPagina(); };
+board.addEventListener('click', e => {
+  const a = e.target.closest('[data-accion]'); if (a) { e.stopPropagation(); return ejecutarAccion(a.dataset.accion); }
+  const c = e.target.closest('.card'); if (c) abrir(c.dataset.id);
+});
+board.addEventListener('keydown', e => { const c = e.target.closest('.card'); if (c && e.key==='Enter' && e.target===c) abrir(c.dataset.id); });
+board.addEventListener('dragstart', e => { const c = e.target.closest('.card'); if (!c) return; e.dataTransfer.setData('text/plain', c.dataset.id); c.classList.add('dragging'); });
+board.addEventListener('dragend', e => e.target.classList?.remove('dragging'));
+board.addEventListener('dragover', e => { const col = e.target.closest('.col'); if (!col) return; e.preventDefault(); document.querySelectorAll('.col.over').forEach(x=>x!==col&&x.classList.remove('over')); col.classList.add('over'); });
+board.addEventListener('dragleave', e => { const col = e.target.closest('.col'); if (col && !col.contains(e.relatedTarget)) col.classList.remove('over'); });
+board.addEventListener('drop', e => { const col = e.target.closest('.col'); if (!col) return; e.preventDefault(); col.classList.remove('over');
+  const p = get(e.dataTransfer.getData('text/plain')), f = +col.dataset.fase;
+  if (f === 0 && !p.custom) { toast('Los pedidos de catálogo no tienen modelo que revisar'); return renderPagina(); }
+  mover(p.id, f); });
+</script>
+</body>
+</html>

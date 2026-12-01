@@ -1,0 +1,118 @@
+from datetime import date
+
+from app import db, fechas
+from app.main import vista_cliente
+
+from .conftest import entrar
+
+
+def nuevo_pedido(id_=1047, personalizado=True, fase=0):
+    db.crear_pedido({"id": id_, "nombre": "Ana María", "apellidos": "Torres", "email": "ana@ejemplo.com",
+                     "ciudad": "Valencia", "creado": date(2026, 12, 1), "personalizado": int(personalizado),
+                     "fase": fase, "modelo": "revisar" if personalizado else None,
+                     "envio_desde": date(2026, 12, 15), "envio_hasta": date(2026, 12, 22), "total": 54.99},
+                    [{"producto": "Pareja 3D personalizada", "variante": "Con caja", "precio": 54.99}])
+
+
+# --- Fechas -----------------------------------------------------------------
+def test_laborables_saltan_fin_de_semana():
+    viernes = date(2026, 12, 4)
+    assert fechas.sumar_laborables(viernes, 1) == date(2026, 12, 7)   # lunes
+    assert fechas.sumar_laborables(viernes, 5) == date(2026, 12, 11)
+
+
+def test_plazo_10_a_15_laborables():
+    desde, hasta = fechas.rango_envio(date(2026, 12, 1), 10, 15)       # martes
+    assert desde == date(2026, 12, 15) and hasta == date(2026, 12, 22)
+
+
+def test_pedido_atrasado_no_promete_fecha_pasada():
+    e = fechas.estimacion(1, date(2026, 12, 1), date(2026, 12, 3), None, date(2026, 12, 10), 1, 3)
+    assert e["envio_desde"] > date(2026, 12, 10)
+
+
+# --- Acceso -----------------------------------------------------------------
+def test_panel_pide_sesion(cliente):
+    assert cliente.get("/api/pedidos").status_code == 401
+
+
+def test_clave_incorrecta(cliente):
+    assert cliente.post("/api/login", json={"usuario": "socio", "clave": "mal"}).status_code == 401
+
+
+def test_bloqueo_tras_varios_fallos(cliente):
+    for _ in range(5):
+        cliente.post("/api/login", json={"usuario": "socio", "clave": "mal"})
+    assert cliente.post("/api/login", json={"usuario": "socio", "clave": "mal"}).status_code == 429
+
+
+# --- Pedidos ----------------------------------------------------------------
+def test_mover_fase_aprueba_modelo_y_anota(cliente):
+    nuevo_pedido()
+    entrar(cliente)
+    p = cliente.patch("/api/pedidos/1047", json={"fase": 1}).json()
+    assert p["fase"] == 1 and p["modelo"] == "aprobado"
+    textos = [a["texto"] for a in p["actividad"]]
+    assert "Pasó a Imprimiendo" in textos and "Modelo aprobado" in textos
+    assert p["actividad"][0]["usuario"] == "Socio"
+
+
+def test_enviar_y_ocultar(cliente):
+    nuevo_pedido()
+    entrar(cliente)
+    p = cliente.patch("/api/pedidos/1047", json={"fase": 4}).json()
+    assert p["enviado_el"] == date.today().isoformat()
+    p = cliente.patch("/api/pedidos/1047", json={"oculto": True}).json()
+    assert p["oculto"] is True
+    # si vuelve a producción, deja de estar oculto
+    p = cliente.patch("/api/pedidos/1047", json={"fase": 2}).json()
+    assert p["oculto"] is False and p["enviado_el"] is None
+
+
+def test_catalogo_no_va_a_revisar_modelo(cliente):
+    nuevo_pedido(personalizado=False, fase=1)
+    entrar(cliente)
+    assert cliente.patch("/api/pedidos/1047", json={"fase": 0}).status_code == 400
+
+
+# --- Seguimiento público ----------------------------------------------------
+def test_seguimiento_sin_datos_personales(cliente):
+    nuevo_pedido()
+    r = cliente.get("/api/seguimiento/1047")
+    assert r.status_code == 200
+    datos = r.json()
+    assert datos["nombre"] == "Ana"                       # solo el nombre de pila
+    texto = r.text
+    for privado in ("Torres", "ana@ejemplo.com", "Valencia", "María"):
+        assert privado not in texto
+    assert datos["productos"][0]["producto"] == "Pareja 3D personalizada"
+
+
+def test_seguimiento_acepta_almohadilla_y_da_404(cliente):
+    nuevo_pedido()
+    assert cliente.get("/api/seguimiento/%231047").status_code == 200
+    assert cliente.get("/api/seguimiento/9999").status_code == 404
+    assert cliente.get("/api/seguimiento/abc").status_code == 404
+
+
+def test_pasos_cliente(cliente):
+    nuevo_pedido(fase=2)
+    v = vista_cliente(db.obtener_pedido(1047), hoy=date(2026, 12, 2))
+    estados = {s["nombre"]: s["estado"] for s in v["pasos"]}
+    assert estados["Diseñando tu figura"] == "hecho" and estados["Pintando"] == "actual"
+    assert v["envio"] == {"desde": "2026-12-15", "hasta": "2026-12-22"}
+
+    nuevo_pedido(id_=2000, personalizado=False, fase=1)
+    v = vista_cliente(db.obtener_pedido(2000), hoy=date(2026, 12, 2))
+    assert "Diseñando tu figura" not in [s["nombre"] for s in v["pasos"]]
+
+
+def test_usuario_del_taller_por_variables(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import auth, config
+    from app.main import app
+    monkeypatch.setattr(config, "PANEL_USUARIO", "taller")
+    monkeypatch.setattr(config, "PANEL_CLAVE_HASH", auth.cifrar("clave-del-taller-1"))
+    with TestClient(app) as c:
+        assert c.post("/api/login", json={"usuario": "taller", "clave": "clave-del-taller-1"}).status_code == 200

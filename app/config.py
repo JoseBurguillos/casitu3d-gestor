@@ -1,0 +1,56 @@
+"""Configuración leída de variables de entorno (Railway) con valores por defecto para desarrollo."""
+import os
+import secrets
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+RAIZ = BASE.parent
+
+# En local se pueden poner las claves en un archivo .env (no se sube a git). En Railway van en Variables.
+_env = RAIZ / ".env"
+if _env.exists():
+    for _linea in _env.read_text(encoding="utf-8").splitlines():
+        if "=" in _linea and not _linea.lstrip().startswith("#"):
+            _k, _v = _linea.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"'))
+DATOS = Path(os.environ.get("DATOS_DIR", RAIZ / "datos"))
+DATOS.mkdir(parents=True, exist_ok=True)
+
+DB_PATH = Path(os.environ.get("DB_PATH", DATOS / "casitu3d.db"))
+PRODUCCION = bool(os.environ.get("RAILWAY_ENVIRONMENT"))
+
+
+def _clave_secreta() -> str:
+    if os.environ.get("SECRET_KEY"):
+        return os.environ["SECRET_KEY"]
+    if PRODUCCION:
+        raise RuntimeError("Falta la variable SECRET_KEY en Railway.")
+    # En desarrollo se genera una y se guarda para que las sesiones sobrevivan a reinicios.
+    f = DATOS / ".secret_key"
+    if not f.exists():
+        f.write_text(secrets.token_urlsafe(48))
+    return f.read_text().strip()
+
+
+SECRET_KEY = _clave_secreta()
+
+# Usuario único del taller (lo crea la app al arrancar). El hash se genera con: python -m app.hash_clave
+PANEL_USUARIO = os.environ.get("PANEL_USUARIO", "")
+PANEL_NOMBRE = os.environ.get("PANEL_NOMBRE", "Casi Tú 3D")
+PANEL_CLAVE_HASH = os.environ.get("PANEL_CLAVE_HASH", "")
+
+# Shopify (app creada en el Dev Dashboard, instalada en la tienda)
+SHOPIFY_TIENDA = os.environ.get("SHOPIFY_TIENDA", "")            # ejemplo: casitu3d.myshopify.com
+SHOPIFY_CLIENT_ID = os.environ.get("SHOPIFY_CLIENT_ID", "")
+SHOPIFY_CLIENT_SECRET = os.environ.get("SHOPIFY_CLIENT_SECRET", "")
+SHOPIFY_API_VERSION = os.environ.get("SHOPIFY_API_VERSION", "2026-10")
+ZONA_HORARIA = "Europe/Madrid"
+
+# Valores por defecto de los ajustes editables desde el panel.
+AJUSTES_POR_DEFECTO = {
+    "plazo_min": "10",          # días laborables de producción
+    "plazo_max": "15",
+    "transporte_min": "1",      # días laborables del transportista
+    "transporte_max": "3",
+    "transportista": "Correos Express",
+}

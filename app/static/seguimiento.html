@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sigue tu pedido — Casi Tú 3D</title>
+<meta name="description" content="Consulta en qué paso está tu figura y cuándo te llegará.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Colores de marca: cambiar aquí cuando tengamos los de Casi Tú 3D */
+:root{--marca:#2D5BFF;--marca-suave:#EAF0FF;--tinta:#18212B;--gris:#5B6878;--claro:#8A95A3;--linea:#DCE1E8;--fondo:#F1F3F6;--ok:#12805C;
+  --f-display:"Bricolage Grotesque",system-ui,sans-serif;--f-text:"IBM Plex Sans",system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--f-text);color:var(--tinta);background:var(--fondo);background-image:radial-gradient(#D3D9E2 1px,transparent 1.2px);background-size:22px 22px;line-height:1.5;-webkit-font-smoothing:antialiased}
+.wrap{max-width:560px;margin:0 auto;padding:28px 20px 60px}
+.logo{display:flex;align-items:center;gap:10px;font-family:var(--f-display);font-weight:800;font-size:20px;color:var(--tinta);text-decoration:none;margin-bottom:34px}
+.logo i{width:28px;height:28px;border-radius:50%;background:conic-gradient(from 200deg,#7C3AED,var(--marca),#D6336C,#D97706,#12805C,#7C3AED);box-shadow:inset 0 0 0 7px var(--fondo)}
+h1{font-family:var(--f-display);font-weight:800;font-size:clamp(32px,8vw,42px);line-height:1.02;letter-spacing:-.025em;margin:0 0 10px}
+.lead{color:var(--gris);margin:0 0 24px;font-size:16px}
+form{display:flex;gap:10px}
+.campo{flex:1;display:flex;align-items:center;background:#fff;border:1px solid var(--linea);border-radius:10px;padding:0 14px}
+.campo span{color:var(--claro);font-size:18px;font-weight:600}
+.campo input{flex:1;border:0;outline:0;font:inherit;font-size:18px;padding:14px 6px;background:transparent;color:var(--tinta);min-width:0}
+.campo:focus-within{border-color:var(--marca);box-shadow:0 0 0 3px var(--marca-suave)}
+button{font:inherit;cursor:pointer}
+.btn{border:0;background:var(--tinta);color:#fff;font-weight:600;font-size:15px;border-radius:10px;padding:0 20px}
+.btn:active{transform:scale(.97)}
+.ayuda{color:var(--claro);font-size:13px;margin:10px 0 0}
+.error{margin-top:16px;padding:14px 16px;border-radius:10px;background:#FDECEA;color:#B42318;font-size:14px}
+.card{background:#fff;border:1px solid var(--linea);border-radius:16px;padding:24px;margin-top:22px}
+.hola{font-family:var(--f-display);font-weight:800;font-size:28px;letter-spacing:-.02em;margin:0}
+.num{color:var(--claro);font-size:14px;margin:2px 0 16px}
+.prods{list-style:none;margin:0;padding:14px 0 0;border-top:1px solid var(--linea);display:flex;flex-direction:column;gap:8px}
+.prods li{display:flex;justify-content:space-between;gap:12px;font-weight:500}
+.prods small{display:block;color:var(--gris);font-weight:400;font-size:13px}
+.fechas{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:22px}
+.fecha{border-radius:12px;padding:14px 16px;background:var(--fondo)}
+.fecha.llega{background:var(--marca-suave)}
+.fecha span{display:block;font-size:12.5px;color:var(--gris);font-weight:500}
+.fecha strong{display:block;font-family:var(--f-display);font-size:19px;line-height:1.2;margin-top:4px}
+.fecha.llega strong{color:var(--marca)}
+.pasos{list-style:none;margin:24px 0 0;padding:0}
+.pasos li{position:relative;display:flex;gap:14px;padding-bottom:20px;color:var(--claro)}
+.pasos li:last-child{padding-bottom:0}
+.pasos li::before{content:"";position:absolute;left:11px;top:26px;bottom:2px;width:2px;background:var(--linea)}
+.pasos li:last-child::before{display:none}
+.pasos li.hecho::before{background:var(--ok)}
+.dot{flex:none;width:24px;height:24px;border-radius:50%;border:2px solid var(--linea);background:#fff;display:grid;place-items:center;font-size:12px;color:#fff;font-weight:700;position:relative;z-index:1}
+.hecho .dot{background:var(--ok);border-color:var(--ok)}
+.actual .dot{border-color:var(--marca);background:var(--marca);box-shadow:0 0 0 5px var(--marca-suave)}
+.hecho,.actual{color:var(--tinta)}
+.actual b{font-weight:600}
+.actual small{display:block;color:var(--marca);font-size:13px;font-weight:500}
+.envio{margin-top:20px;padding:14px 16px;border-radius:12px;border:1px dashed var(--linea);font-size:14px}
+.envio code{font-family:inherit;font-weight:600;letter-spacing:.03em}
+.pie{color:var(--claro);font-size:13px;margin-top:26px;text-align:center}
+@media (max-width:420px){.fechas{grid-template-columns:1fr}form{flex-direction:column}.btn{padding:14px}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <a class="logo" href="https://casitu3d.com"><i aria-hidden="true"></i>Casi Tú 3D</a>
+  <h1>Sigue tu pedido</h1>
+  <p class="lead">Escribe tu número de pedido y te decimos en qué paso está tu figura y cuándo te llegará.</p>
+  <form id="f">
+    <label class="campo"><span>#</span><input id="n" inputmode="numeric" autocomplete="off" placeholder="1047" aria-label="Número de pedido" required></label>
+    <button class="btn">Ver mi pedido</button>
+  </form>
+  <p class="ayuda">Lo encontrarás en el correo de confirmación de tu compra.</p>
+  <div id="r" aria-live="polite"></div>
+  <p class="pie">¿Alguna duda? Responde al correo de tu pedido y te ayudamos.</p>
+</main>
+<script>
+const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+const DIAS = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
+const d = s => new Date(s + 'T12:00:00');
+const largo = s => { const x = d(s); return `${x.getDate()} de ${MESES[x.getMonth()]}`; };
+function rango(a, b){
+  if (a === b) return `${DIAS[d(a).getDay()]} ${largo(a)}`;
+  const x = d(a), y = d(b);
+  return x.getMonth() === y.getMonth() ? `Del ${x.getDate()} al ${y.getDate()} de ${MESES[y.getMonth()]}` : `Del ${largo(a)} al ${largo(b)}`;
+}
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const r = document.getElementById('r'), n = document.getElementById('n');
+
+async function buscar(num, push){
+  num = String(num).replace(/\D/g, ''); if (!num) return;
+  r.innerHTML = '<p class="ayuda">Buscando tu pedido…</p>';
+  if (push) history.pushState(null, '', '/seguimiento/' + num);
+  try {
+    const res = await fetch('/api/seguimiento/' + num);
+    if (!res.ok) throw new Error(res.status === 404 ? `No encontramos ningún pedido con el número ${num}. Revisa el número que aparece en tu correo de confirmación.` : 'No hemos podido consultar el pedido. Inténtalo de nuevo en un momento.');
+    pintar(await res.json());
+  } catch (e) { r.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+}
+function pintar(p){
+  const fechas = p.enviado
+    ? `<div class="fecha"><span>Salió</span><strong>${esc(largo(p.envio.desde))}</strong></div>`
+    : `<div class="fecha"><span>Sale de nuestro taller</span><strong>${esc(rango(p.envio.desde, p.envio.hasta))}</strong></div>`;
+  r.innerHTML = `
+    <section class="card">
+      <p class="hola">Hola, ${esc(p.nombre)}</p>
+      <p class="num">Pedido #${p.numero}</p>
+      <ul class="prods">${p.productos.map(x => `<li><div>${x.cantidad > 1 ? x.cantidad + ' × ' : ''}${esc(x.producto)}${x.variante ? `<small>${esc(x.variante)}</small>` : ''}</div></li>`).join('')}</ul>
+      <div class="fechas">
+        ${fechas}
+        <div class="fecha llega"><span>${p.enviado ? 'Te llegará' : 'Te llegará aproximadamente'}</span><strong>${esc(rango(p.llegada.desde, p.llegada.hasta))}</strong></div>
+      </div>
+      <ol class="pasos">${p.pasos.map(s => `<li class="${s.estado}"><span class="dot">${s.estado === 'hecho' ? '✓' : ''}</span><div>${s.estado === 'actual' ? `<b>${esc(s.nombre)}</b><small>Estamos en este paso</small>` : esc(s.nombre)}</div></li>`).join('')}</ol>
+      ${p.enviado && p.seguimiento ? `<p class="envio">Va con <strong>${esc(p.transportista)}</strong>. Número de seguimiento: <code>${esc(p.seguimiento)}</code></p>` : ''}
+    </section>`;
+}
+document.getElementById('f').onsubmit = e => { e.preventDefault(); buscar(n.value, true); };
+const inicial = location.pathname.split('/')[2];
+if (inicial) { n.value = inicial; buscar(inicial, false); }
+window.onpopstate = () => { const x = location.pathname.split('/')[2]; if (x) { n.value = x; buscar(x, false); } else r.innerHTML = ''; };
+</script>
+</body>
+</html>

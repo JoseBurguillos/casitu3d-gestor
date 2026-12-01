@@ -1,0 +1,166 @@
+import base64
+import hashlib
+import hmac
+import json
+
+from app import db, shopify
+
+SECRETO = b"secreto-de-test"
+
+# Pedido con la misma forma que los reales de la tienda (datos inventados).
+PEDIDO = {
+    "id": 999001, "admin_graphql_api_id": "gid://shopify/Order/999001", "name": "#1095", "order_number": 1095,
+    "created_at": "2026-12-01T23:30:00Z",          # ya es 2 de diciembre en España
+    "email": "cliente@ejemplo.com", "total_price": "34.99", "cancelled_at": None,
+    "customer": {"first_name": "Lucía", "last_name": "Pérez", "email": "cliente@ejemplo.com"},
+    "shipping_address": {"first_name": "Lucía", "last_name": "Pérez Gil", "city": "Sevilla"},
+    "line_items": [
+        {"title": "Funko Pop personalizado desde foto", "variant_title": "Sin caja", "quantity": 1, "price": "29.99",
+         "product_id": 15721732637020, "properties": [
+             {"name": "Foto principal", "value": "https://cdn.shopify.com/s/files/1/0/uploads/a.jpg"},
+             {"name": "Instrucciones", "value": "Con la chaqueta negra"},
+             {"name": "Color de la base", "value": "Negro"},
+             {"name": "_interno", "value": "no mostrar"}]},
+        {"title": "Tip", "variant_title": None, "quantity": 1, "price": "5.00", "product_id": None, "properties": []},
+    ],
+}
+
+
+def enviar(cliente, cuerpo: dict, tema="orders/create", firma=None):
+    raw = json.dumps(cuerpo).encode()
+    firma = firma or base64.b64encode(hmac.new(SECRETO, raw, hashlib.sha256).digest()).decode()
+    return cliente.post("/webhooks/shopify", content=raw,
+                        headers={"X-Shopify-Hmac-Sha256": firma, "X-Shopify-Topic": tema,
+                                 "Content-Type": "application/json"})
+
+
+def test_webhook_rechaza_firma_falsa(cliente):
+    assert enviar(cliente, PEDIDO, firma="falsa").status_code == 401
+    assert not db.existe_pedido(1095)
+
+
+def test_webhook_crea_pedido_personalizado(cliente):
+    assert enviar(cliente, PEDIDO).status_code == 200
+    p = db.obtener_pedido(1095)
+    assert p["personalizado"] and p["fase"] == 0 and p["modelo"] == "revisar"
+    assert p["creado"] == "2026-12-02"                         # fecha en hora de España
+    assert (p["envio_desde"], p["envio_hasta"]) == ("2026-12-16", "2026-12-23")
+    assert [l["producto"] for l in p["lineas"]] == ["Funko Pop personalizado desde foto"]   # sin la propina
+    at = p["lineas"][0]["atributos"]
+    assert at["Instrucciones"] == "Con la chaqueta negra" and "_interno" not in at
+    assert p["apellidos"] == "Pérez Gil" and p["ciudad"] == "Sevilla"
+
+
+def test_webhook_repetido_no_duplica(cliente):
+    enviar(cliente, PEDIDO)
+    enviar(cliente, PEDIDO)
+    assert len([x for x in db.listar_pedidos() if x["id"] == 1095]) == 1
+
+
+def test_pedido_de_catalogo_empieza_imprimiendo(cliente):
+    catalogo = {**PEDIDO, "name": "#1096", "line_items": [
+        {"title": "Quevedo – El Baifo", "variant_title": "Con caja", "quantity": 1, "price": "34.99",
+         "product_id": 1, "properties": [{"name": "Caja incluida", "value": "Sí (+€9,99)"}]}]}
+    enviar(cliente, catalogo)
+    p = db.obtener_pedido(1096)
+    assert not p["personalizado"] and p["fase"] == 1 and p["modelo"] is None
+
+
+def test_cancelado_se_oculta(cliente):
+    enviar(cliente, PEDIDO)
+    enviar(cliente, {**PEDIDO, "cancelled_at": "2026-12-02T10:00:00Z"}, tema="orders/cancelled")
+    p = db.obtener_pedido(1095)
+    assert p["oculto"] and p["actividad"][0]["texto"] == "Pedido cancelado en Shopify"
+
+
+def test_seguimiento_no_ensena_fotos_ni_instrucciones(cliente):
+    enviar(cliente, PEDIDO)
+    texto = cliente.get("/api/seguimiento/1095").text
+    for privado in ("uploads", "chaqueta", "Pérez", "Sevilla", "cliente@ejemplo.com"):
+        assert privado not in texto
+
+
+def test_desde_graphql():
+    o = {"id": "gid://shopify/Order/1", "name": "#1074", "createdAt": "2026-11-20T18:53:09Z", "email": "x@y.z",
+         "customer": {"firstName": "Ester", "lastName": "E"}, "shippingAddress": {"firstName": "Ester", "lastName": "E", "city": "Leganés"},
+         "totalPriceSet": {"shopMoney": {"amount": "29.99"}},
+         "lineItems": {"nodes": [{"title": "LUCHO RK Y LA PANTERA", "variantTitle": "Sin caja", "quantity": 1,
+                                  "originalUnitPriceSet": {"shopMoney": {"amount": "25.0"}}, "product": {"id": "p"},
+                                  "customAttributes": []}]}}
+    pedido, lineas = shopify.desde_graphql(o)
+    assert pedido["id"] == 1074 and pedido["fase"] == 1 and lineas[0]["variante"] == "Sin caja"
+
+
+# --- Estados en Shopify ----------------------------------------------------
+from .conftest import entrar  # noqa: E402
+
+
+class ShopifyFalso:
+    """Apunta lo que la app le pide a Shopify."""
+    def __init__(self, monkeypatch, falla=False):
+        self.llamadas, self.falla = [], falla
+        monkeypatch.setattr(shopify, "configurado", lambda: True)
+        monkeypatch.setattr(shopify, "reportar_fase", self._reg("en_curso"))
+        monkeypatch.setattr(shopify, "marcar_preparado", self._reg("preparado", "gid://shopify/Fulfillment/1"))
+        monkeypatch.setattr(shopify, "anadir_seguimiento", self._reg("seguimiento"))
+
+    def _reg(self, nombre, devuelve=None):
+        def f(*args, **kw):
+            if self.falla:
+                raise RuntimeError("Shopify caído")
+            self.llamadas.append((nombre, args, kw))
+            return devuelve
+        return f
+
+    @property
+    def nombres(self):
+        return [n for n, _, _ in self.llamadas]
+
+
+def test_flujo_completo_de_estados(cliente, monkeypatch):
+    s = ShopifyFalso(monkeypatch)
+    enviar(cliente, PEDIDO)
+    entrar(cliente)
+    cliente.patch("/api/pedidos/1095", json={"nota": "algo"})          # revisando el modelo: nada
+    assert s.nombres == []
+    cliente.patch("/api/pedidos/1095", json={"fase": 1})               # imprimiendo -> En curso
+    cliente.patch("/api/pedidos/1095", json={"fase": 2})               # pintando -> sigue En curso
+    assert s.nombres == ["en_curso", "en_curso"]
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 3}).json()    # por enviar -> Preparado, sin avisar
+    assert s.llamadas[-1][0] == "preparado" and s.llamadas[-1][2] == {"avisar": False}
+    assert p["shopify_enviado"] and p["shopify_seguimiento"] == ""
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 4, "seguimiento": "PQ123"}).json()   # enviado
+    assert s.llamadas[-1][0] == "seguimiento" and s.llamadas[-1][1][1] == "PQ123"
+    assert p["shopify_seguimiento"] == "PQ123" and p["aviso"] == ""
+    # repetir no vuelve a avisar al cliente
+    cliente.patch("/api/pedidos/1095", json={"seguimiento": "PQ123"})
+    assert s.nombres.count("seguimiento") == 1
+
+
+def test_enviar_directamente_prepara_y_avisa(cliente, monkeypatch):
+    s = ShopifyFalso(monkeypatch)
+    enviar(cliente, PEDIDO)
+    entrar(cliente)
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 4, "seguimiento": "PQ9"}).json()
+    assert s.llamadas[-1][0] == "preparado" and s.llamadas[-1][2] == {"avisar": True}
+    assert p["shopify_seguimiento"] == "PQ9"
+
+
+def test_volver_a_revisar_modelo_no_toca_shopify(cliente, monkeypatch):
+    s = ShopifyFalso(monkeypatch)
+    enviar(cliente, PEDIDO)
+    entrar(cliente)
+    cliente.patch("/api/pedidos/1095", json={"fase": 1})
+    cliente.patch("/api/pedidos/1095", json={"fase": 0})
+    assert s.nombres == ["en_curso"]
+
+
+def test_si_shopify_falla_se_guarda_y_se_puede_reintentar(cliente, monkeypatch):
+    s = ShopifyFalso(monkeypatch, falla=True)
+    enviar(cliente, PEDIDO)
+    entrar(cliente)
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 3}).json()
+    assert p["fase"] == 3 and not p["shopify_enviado"] and "caído" in p["aviso"]
+    s.falla = False
+    p = cliente.post("/api/pedidos/1095/shopify-sincronizar").json()
+    assert p["shopify_enviado"] is True

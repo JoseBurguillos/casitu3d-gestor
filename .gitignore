@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+datos/
+*.db
+.env
+.claude/settings.local.json
+prototipo/CLAVE-DE-PRUEBA.txt

@@ -1,0 +1,180 @@
+"""Base de datos SQLite. Para dos personas y unos pocos pedidos al día es más que suficiente."""
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import date, datetime
+
+from . import config
+
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS usuarios (
+    id INTEGER PRIMARY KEY,
+    usuario TEXT UNIQUE NOT NULL,
+    nombre TEXT NOT NULL,
+    hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pedidos (
+    id INTEGER PRIMARY KEY,              -- número de pedido de Shopify (1047)
+    shopify_id TEXT UNIQUE,
+    nombre TEXT NOT NULL,                -- nombre de pila: lo único personal que ve el cliente
+    apellidos TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    ciudad TEXT DEFAULT '',
+    creado TEXT NOT NULL,                -- fecha del pedido (AAAA-MM-DD)
+    personalizado INTEGER NOT NULL DEFAULT 0,
+    fase INTEGER NOT NULL DEFAULT 1,     -- 0 revisar modelo, 1 imprimiendo, 2 pintando, 3 por enviar, 4 enviado
+    modelo TEXT,                         -- generando | revisar | aprobado | NULL
+    oculto INTEGER NOT NULL DEFAULT 0,
+    envio_desde TEXT NOT NULL,           -- rango de envío prometido al comprar
+    envio_hasta TEXT NOT NULL,
+    enviado_el TEXT,
+    seguimiento TEXT DEFAULT '',         -- número de seguimiento del transportista
+    total REAL DEFAULT 0,
+    nota TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS lineas (
+    id INTEGER PRIMARY KEY,
+    pedido_id INTEGER NOT NULL REFERENCES pedidos(id) ON DELETE CASCADE,
+    producto TEXT NOT NULL,
+    variante TEXT DEFAULT '',
+    cantidad INTEGER NOT NULL DEFAULT 1,
+    precio REAL DEFAULT 0,
+    atributos TEXT DEFAULT '{}'          -- lo que rellena el cliente: fotos, instrucciones, color de la base…
+);
+CREATE TABLE IF NOT EXISTS actividad (
+    id INTEGER PRIMARY KEY,
+    pedido_id INTEGER NOT NULL REFERENCES pedidos(id) ON DELETE CASCADE,
+    texto TEXT NOT NULL,
+    usuario TEXT DEFAULT '',
+    momento TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ajustes (
+    clave TEXT PRIMARY KEY,
+    valor TEXT NOT NULL
+);
+"""
+
+
+@contextmanager
+def conectar():
+    con = sqlite3.connect(config.DB_PATH)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield con
+        con.commit()
+    finally:
+        con.close()
+
+
+MIGRACIONES = [("lineas", "atributos", "TEXT DEFAULT '{}'"),
+               ("pedidos", "shopify_enviado", "INTEGER NOT NULL DEFAULT 0"),    # ya "Preparado" en Shopify
+               ("pedidos", "shopify_fulfillment", "TEXT DEFAULT ''"),           # id de esa preparación
+               ("pedidos", "shopify_seguimiento", "TEXT DEFAULT ''")]           # nº de seguimiento ya avisado
+
+
+def iniciar():
+    config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with conectar() as con:
+        con.executescript(ESQUEMA)
+        for tabla, columna, tipo in MIGRACIONES:
+            cols = {r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")}
+            if columna not in cols:
+                con.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {tipo}")
+
+
+# --- Ajustes --------------------------------------------------------------
+def ajustes() -> dict:
+    with conectar() as con:
+        guardados = {r["clave"]: r["valor"] for r in con.execute("SELECT * FROM ajustes")}
+    return {**config.AJUSTES_POR_DEFECTO, **guardados}
+
+
+def guardar_ajustes(valores: dict):
+    with conectar() as con:
+        con.executemany("INSERT INTO ajustes (clave, valor) VALUES (?, ?) "
+                        "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor",
+                        [(k, str(v)) for k, v in valores.items()])
+
+
+# --- Pedidos --------------------------------------------------------------
+def _pedido(con, fila) -> dict:
+    p = dict(fila)
+    p["personalizado"] = bool(p["personalizado"])
+    p["oculto"] = bool(p["oculto"])
+    p["shopify_enviado"] = bool(p.get("shopify_enviado"))
+    p["lineas"] = [{**dict(r), "atributos": json.loads(r["atributos"] or "{}")} for r in con.execute(
+        "SELECT producto, variante, cantidad, precio, atributos FROM lineas WHERE pedido_id = ? ORDER BY id",
+        (p["id"],))]
+    p["actividad"] = [dict(r) for r in con.execute(
+        "SELECT texto, usuario, momento FROM actividad WHERE pedido_id = ? ORDER BY id DESC LIMIT 20", (p["id"],))]
+    return p
+
+
+def listar_pedidos() -> list[dict]:
+    with conectar() as con:
+        return [_pedido(con, f) for f in con.execute("SELECT * FROM pedidos ORDER BY envio_hasta, id")]
+
+
+def obtener_pedido(pedido_id: int) -> dict | None:
+    with conectar() as con:
+        f = con.execute("SELECT * FROM pedidos WHERE id = ?", (pedido_id,)).fetchone()
+        return _pedido(con, f) if f else None
+
+
+CAMPOS_EDITABLES = {"fase", "modelo", "oculto", "nota", "seguimiento", "enviado_el",
+                    "shopify_enviado", "shopify_fulfillment", "shopify_seguimiento"}
+
+
+def actualizar_pedido(pedido_id: int, cambios: dict):
+    cambios = {k: v for k, v in cambios.items() if k in CAMPOS_EDITABLES}
+    if not cambios:
+        return
+    sets = ", ".join(f"{k} = ?" for k in cambios)
+    with conectar() as con:
+        con.execute(f"UPDATE pedidos SET {sets} WHERE id = ?", (*cambios.values(), pedido_id))
+
+
+def anotar(pedido_id: int, texto: str, usuario: str = ""):
+    with conectar() as con:
+        con.execute("INSERT INTO actividad (pedido_id, texto, usuario, momento) VALUES (?, ?, ?, ?)",
+                    (pedido_id, texto, usuario, datetime.now().isoformat(timespec="minutes")))
+
+
+def crear_pedido(pedido: dict, lineas: list[dict]):
+    """Guarda un pedido nuevo (lo usarán el webhook de Shopify y los datos de ejemplo)."""
+    campos = ["id", "shopify_id", "nombre", "apellidos", "email", "ciudad", "creado", "personalizado",
+              "fase", "modelo", "envio_desde", "envio_hasta", "total", "nota"]
+    valores = [pedido.get(c) for c in campos]
+    valores = [v.isoformat() if isinstance(v, date) else v for v in valores]
+    with conectar() as con:
+        con.execute(f"INSERT INTO pedidos ({', '.join(campos)}) VALUES ({', '.join('?' * len(campos))})", valores)
+        con.executemany("INSERT INTO lineas (pedido_id, producto, variante, cantidad, precio, atributos) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        [(pedido["id"], l["producto"], l.get("variante") or "", l.get("cantidad", 1),
+                          l.get("precio", 0), json.dumps(l.get("atributos", {}), ensure_ascii=False))
+                         for l in lineas])
+
+
+def existe_pedido(pedido_id: int) -> bool:
+    with conectar() as con:
+        return con.execute("SELECT 1 FROM pedidos WHERE id = ?", (pedido_id,)).fetchone() is not None
+
+
+def hay_pedidos() -> bool:
+    with conectar() as con:
+        return con.execute("SELECT 1 FROM pedidos LIMIT 1").fetchone() is not None
+
+
+# --- Usuarios -------------------------------------------------------------
+def crear_usuario(usuario: str, nombre: str, hash_: str):
+    with conectar() as con:
+        con.execute("INSERT INTO usuarios (usuario, nombre, hash) VALUES (?, ?, ?) "
+                    "ON CONFLICT(usuario) DO UPDATE SET nombre = excluded.nombre, hash = excluded.hash",
+                    (usuario.lower(), nombre, hash_))
+
+
+def obtener_usuario(usuario: str) -> dict | None:
+    with conectar() as con:
+        f = con.execute("SELECT * FROM usuarios WHERE usuario = ?", (usuario.lower(),)).fetchone()
+        return dict(f) if f else None

@@ -1,0 +1,274 @@
+"""Conexión con Shopify: recibir pedidos nuevos (webhook) e importar los que ya están abiertos.
+
+La app se crea en el Dev Dashboard de Shopify y se instala en la tienda. Con su ID y su clave
+secreta pedimos un permiso de acceso (dura 24 h) y con la misma clave comprobamos los webhooks.
+
+Uso desde la terminal:
+    python -m app.shopify importar                       # trae los pedidos abiertos sin enviar
+    python -m app.shopify webhooks https://panel.casitu3d.com/webhooks/shopify
+"""
+import base64
+import hashlib
+import hmac
+import re
+import sys
+import time
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from . import config, db, fechas
+
+# --- Acceso a la API ------------------------------------------------------
+_token = {"valor": "", "caduca": 0.0}
+
+
+def configurado() -> bool:
+    return bool(config.SHOPIFY_TIENDA and config.SHOPIFY_CLIENT_ID and config.SHOPIFY_CLIENT_SECRET)
+
+
+def _obtener_token() -> str:
+    if _token["valor"] and _token["caduca"] > time.time() + 60:
+        return _token["valor"]
+    r = httpx.post(f"https://{config.SHOPIFY_TIENDA}/admin/oauth/access_token", timeout=20, data={
+        "grant_type": "client_credentials",
+        "client_id": config.SHOPIFY_CLIENT_ID,
+        "client_secret": config.SHOPIFY_CLIENT_SECRET,
+    })
+    r.raise_for_status()
+    datos = r.json()
+    _token.update(valor=datos["access_token"], caduca=time.time() + int(datos.get("expires_in", 3600)))
+    return _token["valor"]
+
+
+def graphql(consulta: str, variables: dict | None = None) -> dict:
+    r = httpx.post(f"https://{config.SHOPIFY_TIENDA}/admin/api/{config.SHOPIFY_API_VERSION}/graphql.json",
+                   headers={"X-Shopify-Access-Token": _obtener_token()},
+                   json={"query": consulta, "variables": variables or {}}, timeout=30)
+    r.raise_for_status()
+    datos = r.json()
+    if datos.get("errors"):
+        raise RuntimeError(f"Shopify devolvió un error: {datos['errors']}")
+    return datos["data"]
+
+
+# --- Webhooks -------------------------------------------------------------
+def firma_valida(cuerpo: bytes, firma: str | None) -> bool:
+    """Shopify firma cada webhook con la clave secreta de la app (HMAC-SHA256 en base64)."""
+    if not firma or not config.SHOPIFY_CLIENT_SECRET:
+        return False
+    calc = base64.b64encode(hmac.new(config.SHOPIFY_CLIENT_SECRET.encode(), cuerpo, hashlib.sha256).digest())
+    return hmac.compare_digest(calc.decode(), firma)
+
+
+# --- Traducir un pedido de Shopify a nuestro formato -----------------------
+def numero_pedido(nombre: str) -> int:
+    """'#1094' -> 1094"""
+    digitos = re.sub(r"\D", "", nombre or "")
+    if not digitos:
+        raise ValueError(f"Número de pedido no válido: {nombre!r}")
+    return int(digitos)
+
+
+def _fecha_local(marca: str) -> date:
+    return datetime.fromisoformat(marca.replace("Z", "+00:00")).astimezone(ZoneInfo(config.ZONA_HORARIA)).date()
+
+
+def es_personalizada(titulo: str, atributos: dict) -> bool:
+    """Una figura es personalizada si el cliente subió fotos o el producto lo dice en el nombre."""
+    if any("/uploads/" in str(v) for v in atributos.values()):
+        return True
+    t = titulo.lower()
+    return "personaliz" in t and "no personaliz" not in t
+
+
+def construir_pedido(*, numero: int, shopify_id: str, creado: date, nombre: str, apellidos: str,
+                     email: str, ciudad: str, total: float, lineas: list[dict]) -> tuple[dict, list[dict]]:
+    # Las líneas sin producto (propinas, ajustes) no se fabrican.
+    lineas = [l for l in lineas if l.pop("es_producto", True)]
+    personalizado = any(es_personalizada(l["producto"], l["atributos"]) for l in lineas)
+    a = db.ajustes()
+    desde, hasta = fechas.rango_envio(creado, int(a["plazo_min"]), int(a["plazo_max"]))
+    pedido = {
+        "id": numero, "shopify_id": shopify_id, "nombre": nombre or "Cliente", "apellidos": apellidos or "",
+        "email": email or "", "ciudad": ciudad or "", "creado": creado, "personalizado": int(personalizado),
+        "fase": 0 if personalizado else 1, "modelo": "revisar" if personalizado else None,
+        "envio_desde": desde, "envio_hasta": hasta, "total": total, "nota": "",
+    }
+    return pedido, lineas
+
+
+def desde_webhook(o: dict) -> tuple[dict, list[dict]]:
+    """Pedido tal como llega en el webhook orders/create (formato REST)."""
+    dir_ = o.get("shipping_address") or {}
+    cli = o.get("customer") or {}
+    lineas = [{
+        "producto": li.get("title", ""), "variante": li.get("variant_title") or "",
+        "cantidad": int(li.get("quantity", 1)), "precio": float(li.get("price") or 0),
+        "atributos": {p["name"]: p["value"] for p in li.get("properties") or []
+                      if p.get("name") and not str(p["name"]).startswith("_")},
+        "es_producto": li.get("product_id") is not None,
+    } for li in o.get("line_items", [])]
+    return construir_pedido(
+        numero=numero_pedido(o.get("name") or str(o.get("order_number", ""))),
+        shopify_id=o.get("admin_graphql_api_id") or str(o.get("id")),
+        creado=_fecha_local(o["created_at"]),
+        nombre=dir_.get("first_name") or cli.get("first_name") or "",
+        apellidos=dir_.get("last_name") or cli.get("last_name") or "",
+        email=o.get("email") or cli.get("email") or "", ciudad=dir_.get("city") or "",
+        total=float(o.get("total_price") or 0), lineas=lineas)
+
+
+def desde_graphql(o: dict) -> tuple[dict, list[dict]]:
+    """Pedido tal como lo devuelve la API GraphQL (al importar)."""
+    dir_ = o.get("shippingAddress") or {}
+    cli = o.get("customer") or {}
+    lineas = [{
+        "producto": li["title"], "variante": li.get("variantTitle") or "", "cantidad": li["quantity"],
+        "precio": float(li["originalUnitPriceSet"]["shopMoney"]["amount"]),
+        "atributos": {a["key"]: a["value"] for a in li.get("customAttributes") or [] if not a["key"].startswith("_")},
+        "es_producto": li.get("product") is not None,
+    } for li in o["lineItems"]["nodes"]]
+    return construir_pedido(
+        numero=numero_pedido(o["name"]), shopify_id=o["id"], creado=_fecha_local(o["createdAt"]),
+        nombre=dir_.get("firstName") or cli.get("firstName") or "",
+        apellidos=dir_.get("lastName") or cli.get("lastName") or "",
+        email=o.get("email") or "", ciudad=dir_.get("city") or "",
+        total=float(o["totalPriceSet"]["shopMoney"]["amount"]), lineas=lineas)
+
+
+def guardar(pedido: dict, lineas: list[dict], origen: str) -> bool:
+    """Guarda el pedido si no existía (Shopify puede mandar el mismo webhook más de una vez)."""
+    if db.existe_pedido(pedido["id"]):
+        return False
+    db.crear_pedido(pedido, lineas)
+    db.anotar(pedido["id"], origen, "Shopify")
+    return True
+
+
+def marcar_cancelado(o: dict):
+    numero = numero_pedido(o.get("name") or str(o.get("order_number", "")))
+    if db.existe_pedido(numero):
+        db.actualizar_pedido(numero, {"oculto": True})
+        db.anotar(numero, "Pedido cancelado en Shopify", "Shopify")
+
+
+# --- Importar pedidos abiertos --------------------------------------------
+CONSULTA_PEDIDOS = """
+query($cursor: String) {
+  orders(first: 50, after: $cursor, sortKey: CREATED_AT, query: "status:open fulfillment_status:unfulfilled") {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id name createdAt cancelledAt email
+      customer { firstName lastName }
+      shippingAddress { firstName lastName city }
+      totalPriceSet { shopMoney { amount } }
+      lineItems(first: 50) { nodes {
+        title variantTitle quantity
+        originalUnitPriceSet { shopMoney { amount } }
+        product { id }
+        customAttributes { key value }
+      } }
+    }
+  }
+}"""
+
+
+def importar_abiertos() -> tuple[int, int]:
+    nuevos = vistos = 0
+    cursor = None
+    while True:
+        datos = graphql(CONSULTA_PEDIDOS, {"cursor": cursor})["orders"]
+        for o in datos["nodes"]:
+            if o.get("cancelledAt"):
+                continue
+            vistos += 1
+            if guardar(*desde_graphql(o), origen="Importado desde Shopify"):
+                nuevos += 1
+        if not datos["pageInfo"]["hasNextPage"]:
+            return nuevos, vistos
+        cursor = datos["pageInfo"]["endCursor"]
+
+
+NOTAS_FASE = ["Revisando el modelo 3D", "Imprimiendo", "Pintando", "Preparando el envío"]
+
+
+def _pendientes(shopify_id: str) -> list[str]:
+    d = graphql("""query($id: ID!) { order(id: $id) { fulfillmentOrders(first: 10) { nodes { id status } } } }""",
+                {"id": shopify_id})
+    return [f["id"] for f in d["order"]["fulfillmentOrders"]["nodes"] if f["status"] in ("OPEN", "IN_PROGRESS")]
+
+
+def reportar_fase(shopify_id: str, fase: int):
+    """Deja el pedido 'En curso' en Shopify con la fase como nota (Shopify no tiene nuestras fases)."""
+    for fo in _pendientes(shopify_id):
+        r = graphql("""mutation($id: ID!, $p: FulfillmentOrderReportProgressInput) {
+                         fulfillmentOrderReportProgress(id: $id, progressReport: $p) { userErrors { message } } }""",
+                    {"id": fo, "p": {"reasonNotes": NOTAS_FASE[fase]}})["fulfillmentOrderReportProgress"]
+        if r["userErrors"]:
+            raise RuntimeError("; ".join(e["message"] for e in r["userErrors"]))
+
+
+def _errores(r: dict):
+    if r["userErrors"]:
+        raise RuntimeError("; ".join(e["message"] for e in r["userErrors"]))
+
+
+def marcar_preparado(shopify_id: str, numero_seguimiento: str = "", transportista: str = "",
+                     avisar: bool = False) -> str:
+    """Pone el pedido como 'Preparado' en Shopify. Devuelve el id de la preparación (fulfillment).
+
+    avisar=True hace que Shopify mande al cliente el correo de envío (solo si ya hay nº de seguimiento).
+    """
+    pendientes = _pendientes(shopify_id)
+    if not pendientes:   # ya estaba preparado (por ejemplo, a mano en Shopify): usamos esa preparación
+        d = graphql("""query($id: ID!) { order(id: $id) { fulfillments(first: 10) { id } } }""", {"id": shopify_id})
+        hechas = d["order"]["fulfillments"]
+        return hechas[-1]["id"] if hechas else ""
+    entrada = {"lineItemsByFulfillmentOrder": [{"fulfillmentOrderId": i} for i in pendientes],
+               "notifyCustomer": avisar}
+    if numero_seguimiento:
+        entrada["trackingInfo"] = {"number": numero_seguimiento, "company": transportista or None}
+    r = graphql("""mutation($f: FulfillmentInput!) { fulfillmentCreate(fulfillment: $f) {
+                     fulfillment { id } userErrors { field message } } }""", {"f": entrada})["fulfillmentCreate"]
+    _errores(r)
+    return r["fulfillment"]["id"]
+
+
+def anadir_seguimiento(fulfillment_id: str, numero: str, transportista: str = ""):
+    """Añade el nº de seguimiento a un pedido ya preparado. Shopify avisa al cliente por correo."""
+    r = graphql("""mutation($id: ID!, $t: FulfillmentTrackingInput!) {
+                     fulfillmentTrackingInfoUpdate(fulfillmentId: $id, trackingInfoInput: $t, notifyCustomer: true) {
+                       userErrors { field message } } }""",
+                {"id": fulfillment_id, "t": {"number": numero, "company": transportista or None}})
+    _errores(r["fulfillmentTrackingInfoUpdate"])
+
+
+def registrar_webhooks(url: str) -> list[str]:
+    resultado = []
+    for tema in ("ORDERS_CREATE", "ORDERS_CANCELLED"):
+        d = graphql("""mutation($tema: WebhookSubscriptionTopic!, $sub: WebhookSubscriptionInput!) {
+            webhookSubscriptionCreate(topic: $tema, webhookSubscription: $sub) {
+              webhookSubscription { id } userErrors { field message } } }""",
+                    {"tema": tema, "sub": {"uri": url, "format": "JSON"}})["webhookSubscriptionCreate"]
+        resultado.append(f"{tema}: " + ("; ".join(e["message"] for e in d["userErrors"]) or "registrado"))
+    return resultado
+
+
+def main():
+    if not configurado():
+        sys.exit("Faltan SHOPIFY_TIENDA, SHOPIFY_CLIENT_ID y SHOPIFY_CLIENT_SECRET.")
+    db.iniciar()
+    orden = sys.argv[1] if len(sys.argv) > 1 else ""
+    if orden == "importar":
+        nuevos, vistos = importar_abiertos()
+        print(f"Pedidos abiertos en Shopify: {vistos}. Nuevos guardados: {nuevos}.")
+    elif orden == "webhooks" and len(sys.argv) > 2:
+        print("\n".join(registrar_webhooks(sys.argv[2])))
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

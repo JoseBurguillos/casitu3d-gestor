@@ -1,0 +1,53 @@
+"""Cálculo de fechas de envío y llegada en días laborables (lunes a viernes).
+
+Todavía no tiene en cuenta festivos; se podrán añadir como una lista de fechas a saltar.
+"""
+from datetime import date, timedelta
+
+
+def es_laborable(d: date) -> bool:
+    return d.weekday() < 5
+
+
+def sumar_laborables(d: date, n: int) -> date:
+    while n > 0:
+        d += timedelta(days=1)
+        if es_laborable(d):
+            n -= 1
+    return d
+
+
+def primer_laborable(d: date) -> date:
+    """El propio día si es laborable; si no, el siguiente laborable."""
+    while not es_laborable(d):
+        d += timedelta(days=1)
+    return d
+
+
+def rango_envio(creado: date, plazo_min: int, plazo_max: int) -> tuple[date, date]:
+    """Fechas prometidas al hacer el pedido: entre plazo_min y plazo_max días laborables."""
+    return sumar_laborables(creado, plazo_min), sumar_laborables(creado, plazo_max)
+
+
+def estimacion(fase: int, envio_desde: date, envio_hasta: date, enviado_el: date | None,
+               hoy: date, t_min: int, t_max: int) -> dict:
+    """Rango de envío y de llegada que se enseña al cliente según cómo va el pedido.
+
+    fase: 0 revisar modelo, 1 imprimiendo, 2 pintando, 3 por enviar, 4 enviado.
+    """
+    if fase >= 4 and enviado_el:
+        desde = hasta = enviado_el
+    elif fase == 3:
+        # Ya está empaquetado: sale el próximo día laborable.
+        desde = hasta = primer_laborable(hoy)
+    else:
+        desde, hasta = envio_desde, envio_hasta
+        if hoy > hasta:            # va con retraso: no prometer una fecha pasada
+            desde = hasta = sumar_laborables(hoy, 1)
+        elif hoy > desde:
+            desde = primer_laborable(hoy)
+    return {
+        "envio_desde": desde, "envio_hasta": hasta,
+        "llegada_desde": sumar_laborables(desde, t_min),
+        "llegada_hasta": sumar_laborables(hasta, t_max),
+    }
