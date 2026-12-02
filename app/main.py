@@ -431,4 +431,5 @@ def inicio():
     return RedirectResponse("/panel/")
 
 
+app.mount("/marca", StaticFiles(directory=ESTATICOS / "marca"), name="marca")
 app.mount("/panel", StaticFiles(directory=ESTATICOS / "panel", html=True), name="panel")
