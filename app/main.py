@@ -306,6 +306,17 @@ def _meshy(accion, pedido_id: int, texto: str, usuario: str):
     return {"modelos": meshy.listar(pedido_id), "pedido": db.obtener_pedido(pedido_id)}
 
 
+class OpcionesMeshy(BaseModel):
+    ai_model: str | None = None     # para probar otro modelo de Meshy sin cambiar el de por defecto
+
+
+def _modelo_permitido(op, permitidos) -> str | None:
+    m = getattr(op, "ai_model", None)
+    if m and m not in permitidos:
+        raise HTTPException(400, f"Modelo de Meshy no permitido: {m}")
+    return m
+
+
 @app.get("/api/pedidos/{pedido_id}/modelos")
 def modelos(pedido_id: int, _: dict = Depends(socio)):
     if meshy.configurado():
@@ -315,32 +326,36 @@ def modelos(pedido_id: int, _: dict = Depends(socio)):
 
 
 @app.post("/api/pedidos/{pedido_id}/lineas/{linea_id}/boceto")
-def boceto(pedido_id: int, linea_id: int, u: dict = Depends(socio)):
+def boceto(pedido_id: int, linea_id: int, op: OpcionesMeshy | None = None, u: dict = Depends(socio)):
     p, l = _linea_personalizada(pedido_id, linea_id)
-    return _meshy(lambda: meshy.generar_boceto(pedido_id, l), pedido_id,
+    m = _modelo_permitido(op, meshy.MODELOS_IMAGEN)
+    return _meshy(lambda: meshy.generar_boceto(pedido_id, l, m), pedido_id,
                   f"Boceto pedido a Meshy: {l['producto']}", u["nombre"])
 
 
 class PeticionCambio(BaseModel):
     instrucciones: str = Field(min_length=3, max_length=600)
+    ai_model: str | None = None
 
 
 @app.post("/api/pedidos/{pedido_id}/lineas/{linea_id}/cambio")
 def cambio_boceto(pedido_id: int, linea_id: int, pc: PeticionCambio, u: dict = Depends(socio)):
     _linea_personalizada(pedido_id, linea_id)
-    return _meshy(lambda: meshy.pedir_cambio(pedido_id, linea_id, pc.instrucciones.strip()), pedido_id,
+    m = _modelo_permitido(pc, meshy.MODELOS_IMAGEN)
+    return _meshy(lambda: meshy.pedir_cambio(pedido_id, linea_id, pc.instrucciones.strip(), m), pedido_id,
                   f"Cambio pedido al boceto: {pc.instrucciones.strip()}", u["nombre"])
 
 
 @app.post("/api/pedidos/{pedido_id}/lineas/{linea_id}/modelo3d")
-def modelo3d(pedido_id: int, linea_id: int, u: dict = Depends(socio)):
+def modelo3d(pedido_id: int, linea_id: int, op: OpcionesMeshy | None = None, u: dict = Depends(socio)):
     _, l = _linea_personalizada(pedido_id, linea_id)
-    return _meshy(lambda: meshy.crear_modelo(pedido_id, linea_id), pedido_id,
+    m = _modelo_permitido(op, meshy.MODELOS_3D)
+    return _meshy(lambda: meshy.crear_modelo(pedido_id, linea_id, m), pedido_id,
                   f"Boceto aprobado: Meshy crea el modelo 3D de {l['producto']}", u["nombre"])
 
 
 @app.get("/api/modelos/{mid}/{cual}")
-def archivo_modelo(mid: int, cual: Literal["archivo", "miniatura", "extra"], descargar: bool = False, _: dict = Depends(socio)):
+def archivo_modelo(mid: int, cual: Literal["archivo", "miniatura", "extra", "mf3"], descargar: bool = False, _: dict = Depends(socio)):
     m = meshy.obtener(mid)
     nombre = (m or {}).get(cual)
     if not nombre or not (meshy.CARPETA / nombre).exists():

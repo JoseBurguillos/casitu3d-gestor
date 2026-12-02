@@ -285,9 +285,10 @@ function bloqueMeshy(p, l, ms){
       </div>
       <div class="btns">
         <button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'modelo3d')">${modelo ? 'Volver a crear el 3D' : 'Boceto bien: crear modelo 3D'} (30 créditos)</button>
-        ${modelo ? `<a class="btn" href="${img(modelo)}?descargar=1">Descargar GLB</a>` : ''}
+        ${modelo ? `<a class="btn" href="${img(modelo)}?descargar=1">Descargar GLB (con color)</a>` : ''}
         <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')">Boceto nuevo desde las fotos (6 créditos)</button>
-        ${modelo && modelo.extra ? `<a class="btn" href="/api/modelos/${modelo.id}/extra?descargar=1">Descargar STL</a>` : ''}
+        ${modelo && modelo.mf3 ? `<a class="btn" href="/api/modelos/${modelo.id}/mf3?descargar=1">Descargar 3MF</a>` : ''}
+        ${modelo && modelo.extra ? `<a class="btn" href="/api/modelos/${modelo.id}/extra?descargar=1">Descargar STL (sin color)</a>` : ''}
       </div>` : ''}
     ${ms.some(m => m.instrucciones) ? `<details class="historial"><summary>Cambios pedidos</summary><ul>${ms.filter(m => m.instrucciones).map(m => `<li>${esc(m.instrucciones)}</li>`).join('')}</ul></details>` : ''}
   </div>`;

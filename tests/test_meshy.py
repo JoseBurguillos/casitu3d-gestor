@@ -27,7 +27,7 @@ class MeshyFalso:
             return {"balance": 994}
         if "/image-to-3d/" in url:
             return {"status": "SUCCEEDED", "progress": 100, "consumed_credits": 30,
-                    "model_urls": {"glb": "https://assets.meshy.ai/m.glb", "stl": "https://assets.meshy.ai/m.stl"},
+                    "model_urls": {"glb": "https://assets.meshy.ai/m.glb", "stl": "https://assets.meshy.ai/m.stl", "3mf": "https://assets.meshy.ai/m.3mf"},
                     "thumbnail_url": "https://assets.meshy.ai/t.png"}
         return {"status": "SUCCEEDED", "progress": 100, "image_urls": ["https://assets.meshy.ai/i.png"]}
 
@@ -127,3 +127,19 @@ def test_prompt_y_referencia_segun_producto():
     assert "pet" in p and "in Negro color" in p and "EROS" in p and "first 2 image(s)" in p
     for t in ("persona", "mascota", "pareja"):
         assert (meshy.ESTILO / f"{t}.png").exists()
+
+
+def test_elegir_modelo_barato_y_3mf(cliente, monkeypatch):
+    m = MeshyFalso(monkeypatch)
+    meshy.iniciar()
+    personal, _ = pedido_mixto()
+    entrar(cliente)
+    assert cliente.post(f"/api/pedidos/7000/lineas/{personal}/boceto", json={"ai_model": "otro"}).status_code == 400
+    cliente.post(f"/api/pedidos/7000/lineas/{personal}/boceto", json={"ai_model": "nano-banana"})
+    assert m.creadas[-1][1]["ai_model"] == "nano-banana"
+    cliente.get("/api/pedidos/7000/modelos")
+    cliente.post(f"/api/pedidos/7000/lineas/{personal}/modelo3d", json={"ai_model": "meshy-6-lite"})
+    assert m.creadas[-1][1]["ai_model"] == "meshy-6-lite" and m.creadas[-1][1]["should_texture"] is True
+    glb = [x for x in cliente.get("/api/pedidos/7000/modelos").json()["modelos"] if x["tipo"] == "modelo"][0]
+    assert glb["mf3"].endswith(".3mf") and glb["ai_model"] == "meshy-6-lite"
+    assert cliente.get(f"/api/modelos/{glb['id']}/mf3?descargar=1").status_code == 200

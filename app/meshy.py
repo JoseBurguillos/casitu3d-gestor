@@ -22,7 +22,9 @@ log = logging.getLogger("casitu3d.meshy")
 BASE = "https://api.meshy.ai/openapi"
 CARPETA = config.DATOS / "modelos"
 ESTILO = Path(__file__).resolve().parent / "estilo"      # figuras nuestras usadas como referencia
-CREDITOS = {"boceto": 6, "edicion": 6, "modelo": 30}
+CREDITOS = {"boceto": 6, "edicion": 6, "modelo": 30}   # orientativo: al terminar se guarda lo que cobra Meshy
+MODELOS_IMAGEN = ("nano-banana", "nano-banana-2-lite", "nano-banana-2", "nano-banana-2-1", "gpt-image-2")
+MODELOS_3D = ("latest", "meshy-7.1", "meshy-6", "meshy-6-lite")
 PENDIENTES = ("PENDING", "IN_PROGRESS")
 
 # --- Prompts -------------------------------------------------------------------
@@ -132,6 +134,8 @@ CREATE TABLE IF NOT EXISTS modelos (
     archivo TEXT DEFAULT '',            -- PNG del boceto o GLB del modelo, guardado en DATOS/modelos
     miniatura TEXT DEFAULT '',
     extra TEXT DEFAULT '',              -- STL del modelo
+    mf3 TEXT DEFAULT '',                -- 3MF del modelo (con color)
+    ai_model TEXT DEFAULT '',
     error TEXT DEFAULT '',
     creditos INTEGER DEFAULT 0,
     origen_id INTEGER,
@@ -144,15 +148,16 @@ def iniciar():
     with db.conectar() as con:
         con.executescript(ESQUEMA)
         cols = {r["name"] for r in con.execute("PRAGMA table_info(modelos)")}
-        if "extra" not in cols:
-            con.execute("ALTER TABLE modelos ADD COLUMN extra TEXT DEFAULT ''")
+        for col in ("extra", "mf3", "ai_model"):
+            if col not in cols:
+                con.execute(f"ALTER TABLE modelos ADD COLUMN {col} TEXT DEFAULT ''")
 
 
-def _insertar(pedido_id, linea_id, tipo, meshy_id, instrucciones="", origen_id=None) -> int:
+def _insertar(pedido_id, linea_id, tipo, meshy_id, instrucciones="", origen_id=None, ai_model="") -> int:
     with db.conectar() as con:
-        cur = con.execute("INSERT INTO modelos (pedido_id, linea_id, tipo, meshy_id, instrucciones, creditos, origen_id, creado) "
-                          "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                          (pedido_id, linea_id, tipo, meshy_id, instrucciones, CREDITOS[tipo], origen_id,
+        cur = con.execute("INSERT INTO modelos (pedido_id, linea_id, tipo, meshy_id, instrucciones, creditos, origen_id, "
+                          "ai_model, creado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                          (pedido_id, linea_id, tipo, meshy_id, instrucciones, CREDITOS[tipo], origen_id, ai_model,
                            datetime.now().isoformat(timespec="seconds")))
         return cur.lastrowid
 
@@ -187,37 +192,40 @@ def _data_uri(ruta: Path) -> str:
     return f"data:{tipo};base64,{base64.b64encode(ruta.read_bytes()).decode()}"
 
 
-def generar_boceto(pedido_id: int, linea: dict) -> int:
+def generar_boceto(pedido_id: int, linea: dict, ai_model: str | None = None) -> int:
+    ai_model = ai_model or config.MESHY_MODELO_IMAGEN
     fotos = fotos_cliente(linea)
     if not fotos:
         raise ValueError("Este producto no tiene fotos del cliente")
     referencia = _data_uri(ESTILO / f"{tipo_figura(linea['producto'])}.png")
     r = _pedir("POST", f"{BASE}/v1/image-to-image", json={
-        "ai_model": config.MESHY_MODELO_IMAGEN,
+        "ai_model": ai_model,
         "prompt": prompt_boceto(linea["producto"], linea["atributos"], len(fotos)),
         "reference_image_urls": fotos + [referencia],
-        "aspect_ratio": "3:4" if config.MESHY_MODELO_IMAGEN.startswith("gpt") else "1:1"})
-    return _insertar(pedido_id, linea["id"], "boceto", r["result"])
+        "aspect_ratio": "3:4" if ai_model.startswith("gpt") else "1:1"})
+    return _insertar(pedido_id, linea["id"], "boceto", r["result"], ai_model=ai_model)
 
 
-def pedir_cambio(pedido_id: int, linea_id: int, instrucciones: str) -> int:
+def pedir_cambio(pedido_id: int, linea_id: int, instrucciones: str, ai_model: str | None = None) -> int:
+    ai_model = ai_model or config.MESHY_MODELO_IMAGEN
     base = ultimo_boceto(pedido_id, linea_id)
     if not base:
         raise ValueError("Todavía no hay un boceto terminado sobre el que pedir cambios")
     r = _pedir("POST", f"{BASE}/v1/image-to-image", json={
-        "ai_model": config.MESHY_MODELO_IMAGEN, "prompt": CAMBIO.format(texto=instrucciones),
+        "ai_model": ai_model, "prompt": CAMBIO.format(texto=instrucciones),
         "input_task_id": base["meshy_id"]})
-    return _insertar(pedido_id, linea_id, "boceto", r["result"], instrucciones, base["id"])
+    return _insertar(pedido_id, linea_id, "boceto", r["result"], instrucciones, base["id"], ai_model)
 
 
-def crear_modelo(pedido_id: int, linea_id: int) -> int:
+def crear_modelo(pedido_id: int, linea_id: int, ai_model: str | None = None) -> int:
+    ai_model = ai_model or config.MESHY_MODELO_3D
     base = ultimo_boceto(pedido_id, linea_id)
     if not base:
         raise ValueError("Primero tiene que haber un boceto terminado")
     r = _pedir("POST", f"{BASE}/v1/image-to-3d", json={
-        "input_task_id": base["meshy_id"], "should_texture": True, "texture_resolution": "2k",
+        "input_task_id": base["meshy_id"], "ai_model": ai_model, "should_texture": True, "texture_resolution": "2k",
         "target_formats": ["glb", "stl", "3mf"], "origin_at": "bottom", "thumbnail_resolution": 1024})
-    return _insertar(pedido_id, linea_id, "modelo", r["result"], origen_id=base["id"])
+    return _insertar(pedido_id, linea_id, "modelo", r["result"], origen_id=base["id"], ai_model=ai_model)
 
 
 def _descargar(url: str, nombre: str) -> str:
@@ -247,8 +255,9 @@ def actualizar_pendientes(pedido_id: int) -> list[dict]:
                 pre = f"pedido{pedido_id}-modelo{m['id']}"
                 archivo = _descargar(urls["glb"], pre + ".glb")
                 stl = _descargar(urls["stl"], pre + ".stl") if urls.get("stl") else ""
+                mf3 = _descargar(urls["3mf"], pre + ".3mf") if urls.get("3mf") else ""
                 mini = _descargar(t["thumbnail_url"], pre + ".png") if t.get("thumbnail_url") else ""
-                _actualizar(m["id"], estado=estado, progreso=100, archivo=archivo, extra=stl, miniatura=mini,
+                _actualizar(m["id"], estado=estado, progreso=100, archivo=archivo, extra=stl, mf3=mf3, miniatura=mini,
                             creditos=t.get("consumed_credits", m["creditos"]))
                 db.anotar(pedido_id, "Meshy terminó el modelo 3D", "Meshy")
             elif estado == "SUCCEEDED":
