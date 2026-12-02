@@ -264,10 +264,9 @@ def bocetos_automaticos(pedido_id: int):
         return
     p = db.obtener_pedido(pedido_id)
     for l in p["lineas"]:
-        foto = meshy.foto_principal(l)
-        if l["personalizada"] and foto:
+        if l["personalizada"] and meshy.fotos_cliente(l):
             try:
-                meshy.generar_boceto(pedido_id, l["id"], foto)
+                meshy.generar_boceto(pedido_id, l)
                 db.anotar(pedido_id, f"Meshy empezó el boceto de {l['producto']}", "Meshy")
             except Exception as e:
                 log.warning("No se pudo empezar el boceto del pedido %s: %s", pedido_id, e)
@@ -318,10 +317,7 @@ def modelos(pedido_id: int, _: dict = Depends(socio)):
 @app.post("/api/pedidos/{pedido_id}/lineas/{linea_id}/boceto")
 def boceto(pedido_id: int, linea_id: int, u: dict = Depends(socio)):
     p, l = _linea_personalizada(pedido_id, linea_id)
-    foto = meshy.foto_principal(l)
-    if not foto:
-        raise HTTPException(400, "Este producto no tiene foto del cliente")
-    return _meshy(lambda: meshy.generar_boceto(pedido_id, linea_id, foto), pedido_id,
+    return _meshy(lambda: meshy.generar_boceto(pedido_id, l), pedido_id,
                   f"Boceto pedido a Meshy: {l['producto']}", u["nombre"])
 
 
@@ -344,7 +340,7 @@ def modelo3d(pedido_id: int, linea_id: int, u: dict = Depends(socio)):
 
 
 @app.get("/api/modelos/{mid}/{cual}")
-def archivo_modelo(mid: int, cual: Literal["archivo", "miniatura"], descargar: bool = False, _: dict = Depends(socio)):
+def archivo_modelo(mid: int, cual: Literal["archivo", "miniatura", "extra"], descargar: bool = False, _: dict = Depends(socio)):
     m = meshy.obtener(mid)
     nombre = (m or {}).get(cual)
     if not nombre or not (meshy.CARPETA / nombre).exists():

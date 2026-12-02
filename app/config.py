@@ -49,8 +49,8 @@ ZONA_HORARIA = "Europe/Madrid"
 
 # Meshy (boceto estilo Funko y modelo 3D)
 MESHY_API_KEY = os.environ.get("MESHY_API_KEY", "")
-MESHY_ESTILO = os.environ.get("MESHY_ESTILO", "vinyl-figure")          # vinyl-figure (cabezón) o figure (chibi)
-MESHY_MODELO_IMAGEN = os.environ.get("MESHY_MODELO_IMAGEN", "nano-banana")   # para los cambios pedidos por chat
+
+MESHY_MODELO_IMAGEN = os.environ.get("MESHY_MODELO_IMAGEN", "nano-banana-2")   # boceto y cambios (6 créditos)
 MESHY_AUTO = os.environ.get("MESHY_AUTO", "1") == "1"   # generar el boceto solo al entrar un pedido nuevo
 
 # Valores por defecto de los ajustes editables desde el panel.

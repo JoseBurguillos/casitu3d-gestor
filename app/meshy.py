@@ -1,10 +1,10 @@
-"""Meshy: de la foto del cliente al boceto estilo Funko y al modelo 3D (GLB).
+"""Meshy: de las fotos del cliente al boceto con el estilo de Casi Tú 3D y al modelo 3D.
 
 Flujo por cada figura personalizada:
-  1. boceto   -> Creative Lab (Vinyl) Figure "prototype" a partir de la foto principal      (6 créditos)
-  2. cambios  -> Image to Image sobre el último boceto con vuestras indicaciones (3 créditos)
-                 y, con esa imagen, un boceto nuevo (6 créditos)
-  3. modelo   -> Creative Lab "build" a partir del boceto aprobado: GLB                      (30 créditos)
+  1. boceto   -> Image to Image con: fotos del cliente + una figura nuestra como referencia de estilo
+                 + instrucciones del cliente + prompt con nuestro estilo           (≈6 créditos)
+  2. cambios  -> Image to Image sobre el último boceto con lo que pidáis en el chat  (≈6 créditos)
+  3. modelo   -> Image to 3D desde el boceto aprobado: GLB, STL y 3MF                (30 créditos)
 
 Los enlaces de Meshy caducan a los 3 días, así que cada resultado se descarga a DATOS/modelos.
 """
@@ -21,24 +21,86 @@ from . import config, db
 log = logging.getLogger("casitu3d.meshy")
 BASE = "https://api.meshy.ai/openapi"
 CARPETA = config.DATOS / "modelos"
-CREDITOS = {"boceto": 6, "edicion": 3, "modelo": 30}
+ESTILO = Path(__file__).resolve().parent / "estilo"      # figuras nuestras usadas como referencia
+CREDITOS = {"boceto": 6, "edicion": 6, "modelo": 30}
 PENDIENTES = ("PENDING", "IN_PROGRESS")
 
-# Indicaciones fijas que acompañan cada cambio pedido en el chat (colores de filamento del taller).
-REGLAS_EDICION = (
-    "Keep exactly the same character, pose and big-head vinyl collectible figure style. "
-    "Plain light background. Use only these filament colors: white, skin tone, black and brown "
-    "(red, yellow or navy blue only if essential). Blond hair must be white, never yellow. "
-    "Apply ONLY these changes requested by the workshop (in Spanish): "
-)
+# --- Prompts -------------------------------------------------------------------
+ESTILO_PERSONA = """\
+Create ONE front-facing 3D render of a custom collectible vinyl figure in EXACTLY the same art style as the \
+LAST reference image (a figure made by our workshop). Style rules:
+- Funko-Pop-like chibi proportions: oversized rounded head (about 40% of the total height), small simplified \
+body, full body visible, standing.
+- Eyes: large solid glossy black round eyes with one small white highlight; women have a few thick stylized \
+eyelashes; thick sculpted eyebrows.
+- Tiny simple nose, small simple mouth, smooth skin, no realistic details, no wrinkles, no pores.
+- Hair sculpted in chunky smooth strands or curls like a vinyl toy, same hairstyle, length and color as the person.
+- Clothes, shoes and accessories like in the customer photos, simplified into clean solid colors with soft folds; \
+no tiny patterns and no small text.
+- Smooth matte vinyl material, soft studio lighting, plain dark gray background, figure centered, nothing cropped.
+- The figure stands on a round solid base{base}."""
+
+ESTILO_MASCOTA = """\
+Create ONE front-facing 3D render of a custom collectible figure of this pet in EXACTLY the same art style as \
+the LAST reference image (a figure made by our workshop). Style rules:
+- Cute chibi proportions: big rounded head, small body, sitting pose, whole animal visible.
+- Large glossy round eyes with a colored iris like the pet's real eyes and one white highlight, tiny nose.
+- Fur sculpted in soft chunky clumps like a vinyl toy, same colors and markings as the pet.
+- Smooth matte vinyl material, soft studio lighting, plain dark gray background, centered, nothing cropped.
+- The pet sits on a round solid base{base}."""
+
+PARECIDO = """
+The first {n} image(s) are photos sent by the customer. Keep their identity: face shape, hairstyle and hair \
+color, skin tone, facial hair, glasses, clothing, accessories, pose and any objects they hold. If several \
+people appear, include all of them together on the same base, side by side like in the style reference."""
+
+INSTRUCCIONES = """
+Customer instructions (in Spanish, follow them; if they ask for a name or phrase on the base, write it on a \
+small nameplate on the front of the base): {texto}"""
+
+CAMBIO = """\
+Edit this figure image. Keep exactly the same character, art style, proportions, base, background and framing. \
+Apply ONLY these changes requested by the workshop (in Spanish): {texto}"""
 
 
+def tipo_figura(producto: str) -> str:
+    p = producto.lower()
+    if "mascota" in p:
+        return "mascota"
+    if "pareja" in p or "familia" in p:
+        return "pareja"
+    return "persona"
+
+
+def _atributo(atributos: dict, empieza: str) -> str:
+    return next((str(v).strip() for k, v in atributos.items() if k.lower().startswith(empieza)), "")
+
+
+def prompt_boceto(producto: str, atributos: dict, n_fotos: int) -> str:
+    color = _atributo(atributos, "color de la base")
+    base = f" in {color} color" if color else ""
+    estilo = ESTILO_MASCOTA if tipo_figura(producto) == "mascota" else ESTILO_PERSONA
+    texto = estilo.format(base=base) + PARECIDO.format(n=n_fotos)
+    instr = _atributo(atributos, "instrucc")
+    if instr:
+        texto += INSTRUCCIONES.format(texto=instr[:900])
+    return texto
+
+
+def fotos_cliente(linea: dict) -> list[str]:
+    """Fotos subidas por el cliente, con la principal primero (máximo 4: Meshy admite 5 con la de estilo)."""
+    fotos = [(k, str(v)) for k, v in linea["atributos"].items() if str(v).startswith("http") and "/uploads/" in str(v)]
+    fotos.sort(key=lambda kv: 0 if kv[0].lower().startswith("foto principal") else 1)
+    return [v for _, v in fotos][:4]
+
+
+def foto_principal(linea: dict) -> str:
+    return (fotos_cliente(linea) or [""])[0]
+
+
+# --- Conexión ------------------------------------------------------------------
 def configurado() -> bool:
     return bool(config.MESHY_API_KEY)
-
-
-def _ruta_figura() -> str:
-    return f"{BASE}/creative-lab/{config.MESHY_ESTILO}/v1"
 
 
 def _pedir(metodo: str, url: str, **kw) -> dict:
@@ -62,16 +124,17 @@ CREATE TABLE IF NOT EXISTS modelos (
     id INTEGER PRIMARY KEY,
     pedido_id INTEGER NOT NULL REFERENCES pedidos(id) ON DELETE CASCADE,
     linea_id INTEGER NOT NULL,
-    tipo TEXT NOT NULL,                 -- boceto | edicion | modelo
+    tipo TEXT NOT NULL,                 -- boceto (imagen) | modelo (3D)
     meshy_id TEXT DEFAULT '',
     estado TEXT NOT NULL DEFAULT 'PENDING',
     progreso INTEGER DEFAULT 0,
-    instrucciones TEXT DEFAULT '',
+    instrucciones TEXT DEFAULT '',      -- cambio pedido en el chat (vacío en el primer boceto)
     archivo TEXT DEFAULT '',            -- PNG del boceto o GLB del modelo, guardado en DATOS/modelos
     miniatura TEXT DEFAULT '',
+    extra TEXT DEFAULT '',              -- STL del modelo
     error TEXT DEFAULT '',
     creditos INTEGER DEFAULT 0,
-    origen_id INTEGER,                  -- de qué boceto/edición sale
+    origen_id INTEGER,
     creado TEXT NOT NULL
 );
 """
@@ -80,6 +143,9 @@ CREATE TABLE IF NOT EXISTS modelos (
 def iniciar():
     with db.conectar() as con:
         con.executescript(ESQUEMA)
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(modelos)")}
+        if "extra" not in cols:
+            con.execute("ALTER TABLE modelos ADD COLUMN extra TEXT DEFAULT ''")
 
 
 def _insertar(pedido_id, linea_id, tipo, meshy_id, instrucciones="", origen_id=None) -> int:
@@ -107,67 +173,67 @@ def obtener(mid: int) -> dict | None:
         return dict(r) if r else None
 
 
-def ultimo(pedido_id: int, linea_id: int, tipo: str, solo_listos=False) -> dict | None:
-    filtro = " AND estado = 'SUCCEEDED' AND archivo != ''" if solo_listos else ""
+def ultimo_boceto(pedido_id: int, linea_id: int) -> dict | None:
     with db.conectar() as con:
-        r = con.execute(f"SELECT * FROM modelos WHERE pedido_id = ? AND linea_id = ? AND tipo = ?{filtro} "
-                        "ORDER BY id DESC LIMIT 1", (pedido_id, linea_id, tipo)).fetchone()
+        r = con.execute("SELECT * FROM modelos WHERE pedido_id = ? AND linea_id = ? AND tipo IN ('boceto', 'edicion') "
+                        "AND estado = 'SUCCEEDED' AND archivo != '' ORDER BY id DESC LIMIT 1",
+                        (pedido_id, linea_id)).fetchone()
         return dict(r) if r else None
 
 
 # --- Acciones -----------------------------------------------------------------
-def foto_principal(linea: dict) -> str:
-    fotos = [v for k, v in linea["atributos"].items() if str(v).startswith("http") and "/uploads/" in str(v)]
-    principal = [v for k, v in linea["atributos"].items() if k.lower().startswith("foto principal")]
-    return (principal or fotos or [""])[0]
-
-
-def _data_uri(archivo: str) -> str:
-    ruta = CARPETA / archivo
+def _data_uri(ruta: Path) -> str:
     tipo = mimetypes.guess_type(ruta.name)[0] or "image/png"
     return f"data:{tipo};base64,{base64.b64encode(ruta.read_bytes()).decode()}"
 
 
-def generar_boceto(pedido_id: int, linea_id: int, imagen: str, origen_id: int | None = None, nota="") -> int:
-    """imagen: URL pública de la foto o data URI de un boceto editado."""
-    r = _pedir("POST", f"{_ruta_figura()}/prototype", json={"image_url": imagen, "name": f"Pedido {pedido_id}"})
-    return _insertar(pedido_id, linea_id, "boceto", r["result"], nota, origen_id)
+def generar_boceto(pedido_id: int, linea: dict) -> int:
+    fotos = fotos_cliente(linea)
+    if not fotos:
+        raise ValueError("Este producto no tiene fotos del cliente")
+    referencia = _data_uri(ESTILO / f"{tipo_figura(linea['producto'])}.png")
+    r = _pedir("POST", f"{BASE}/v1/image-to-image", json={
+        "ai_model": config.MESHY_MODELO_IMAGEN,
+        "prompt": prompt_boceto(linea["producto"], linea["atributos"], len(fotos)),
+        "reference_image_urls": fotos + [referencia],
+        "aspect_ratio": "3:4" if config.MESHY_MODELO_IMAGEN.startswith("gpt") else "1:1"})
+    return _insertar(pedido_id, linea["id"], "boceto", r["result"])
 
 
 def pedir_cambio(pedido_id: int, linea_id: int, instrucciones: str) -> int:
-    base = ultimo(pedido_id, linea_id, "boceto", solo_listos=True)
+    base = ultimo_boceto(pedido_id, linea_id)
     if not base:
         raise ValueError("Todavía no hay un boceto terminado sobre el que pedir cambios")
     r = _pedir("POST", f"{BASE}/v1/image-to-image", json={
-        "ai_model": config.MESHY_MODELO_IMAGEN, "prompt": REGLAS_EDICION + instrucciones,
-        "reference_image_urls": [_data_uri(base["archivo"])]})
-    return _insertar(pedido_id, linea_id, "edicion", r["result"], instrucciones, base["id"])
+        "ai_model": config.MESHY_MODELO_IMAGEN, "prompt": CAMBIO.format(texto=instrucciones),
+        "input_task_id": base["meshy_id"]})
+    return _insertar(pedido_id, linea_id, "boceto", r["result"], instrucciones, base["id"])
 
 
 def crear_modelo(pedido_id: int, linea_id: int) -> int:
-    base = ultimo(pedido_id, linea_id, "boceto", solo_listos=True)
+    base = ultimo_boceto(pedido_id, linea_id)
     if not base:
         raise ValueError("Primero tiene que haber un boceto terminado")
-    r = _pedir("POST", f"{_ruta_figura()}/build", json={"input_task_id": base["meshy_id"], "name": f"Pedido {pedido_id}"})
+    r = _pedir("POST", f"{BASE}/v1/image-to-3d", json={
+        "input_task_id": base["meshy_id"], "should_texture": True, "texture_resolution": "2k",
+        "target_formats": ["glb", "stl", "3mf"], "origin_at": "bottom", "thumbnail_resolution": 1024})
     return _insertar(pedido_id, linea_id, "modelo", r["result"], origen_id=base["id"])
 
 
 def _descargar(url: str, nombre: str) -> str:
     CARPETA.mkdir(parents=True, exist_ok=True)
-    r = httpx.get(url, timeout=120, follow_redirects=True)
+    r = httpx.get(url, timeout=180, follow_redirects=True)
     r.raise_for_status()
     (CARPETA / nombre).write_bytes(r.content)
     return nombre
 
 
 def _url_estado(m: dict) -> str:
-    if m["tipo"] == "edicion":
-        return f"{BASE}/v1/image-to-image/{m['meshy_id']}"
-    return f"{_ruta_figura()}/{'prototype' if m['tipo'] == 'boceto' else 'build'}/{m['meshy_id']}"
+    return f"{BASE}/v1/{'image-to-3d' if m['tipo'] == 'modelo' else 'image-to-image'}/{m['meshy_id']}"
 
 
 def actualizar_pendientes(pedido_id: int) -> list[dict]:
-    """Consulta en Meshy las tareas sin terminar del pedido, descarga lo que esté listo y encadena pasos."""
+    """Consulta en Meshy las tareas sin terminar del pedido y descarga lo que esté listo."""
     for m in [x for x in listar(pedido_id) if x["estado"] in PENDIENTES]:
         try:
             t = _pedir("GET", _url_estado(m))
@@ -175,28 +241,31 @@ def actualizar_pendientes(pedido_id: int) -> list[dict]:
             log.warning("No se pudo consultar Meshy (%s): %s", m["meshy_id"], e)
             continue
         estado, progreso = t.get("status", m["estado"]), int(t.get("progress") or 0)
-        if estado == "SUCCEEDED":
-            if m["tipo"] == "modelo":
-                archivo = _descargar(t["model_urls"]["glb"], f"pedido{pedido_id}-modelo{m['id']}.glb")
-                mini = _descargar(t["thumbnail_url"], f"pedido{pedido_id}-modelo{m['id']}.png") if t.get("thumbnail_url") else ""
-                _actualizar(m["id"], estado=estado, progreso=100, archivo=archivo, miniatura=mini,
+        try:
+            if estado == "SUCCEEDED" and m["tipo"] == "modelo":
+                urls = t.get("model_urls") or {}
+                pre = f"pedido{pedido_id}-modelo{m['id']}"
+                archivo = _descargar(urls["glb"], pre + ".glb")
+                stl = _descargar(urls["stl"], pre + ".stl") if urls.get("stl") else ""
+                mini = _descargar(t["thumbnail_url"], pre + ".png") if t.get("thumbnail_url") else ""
+                _actualizar(m["id"], estado=estado, progreso=100, archivo=archivo, extra=stl, miniatura=mini,
                             creditos=t.get("consumed_credits", m["creditos"]))
                 db.anotar(pedido_id, "Meshy terminó el modelo 3D", "Meshy")
-            else:
-                archivo = _descargar(t["image_urls"][0], f"pedido{pedido_id}-{m['tipo']}{m['id']}.png")
+            elif estado == "SUCCEEDED":
+                archivo = _descargar(t["image_urls"][0], f"pedido{pedido_id}-boceto{m['id']}.png")
                 _actualizar(m["id"], estado=estado, progreso=100, archivo=archivo,
                             creditos=t.get("consumed_credits", m["creditos"]))
-                if m["tipo"] == "edicion":       # la imagen editada se convierte en un boceto nuevo
-                    generar_boceto(pedido_id, m["linea_id"], _data_uri(archivo), origen_id=m["id"],
-                                   nota=m["instrucciones"])
-                else:
-                    db.anotar(pedido_id, "Boceto listo para revisar", "Meshy")
-        elif estado in ("FAILED", "CANCELED"):
-            err = (t.get("task_error") or {}).get("message", estado) if isinstance(t.get("task_error"), dict) else estado
-            _actualizar(m["id"], estado=estado, error=str(err)[:300], creditos=0)
-            db.anotar(pedido_id, f"Meshy no pudo terminar ({m['tipo']}): {err}", "Meshy")
-        else:
-            _actualizar(m["id"], estado=estado, progreso=progreso)
+                db.anotar(pedido_id, "Boceto listo para revisar" if not m["instrucciones"]
+                          else f"Boceto con el cambio listo: {m['instrucciones']}", "Meshy")
+            elif estado in ("FAILED", "CANCELED"):
+                err = t.get("task_error")
+                err = (err or {}).get("message", estado) if isinstance(err, dict) else estado
+                _actualizar(m["id"], estado=estado, error=str(err)[:300], creditos=0)
+                db.anotar(pedido_id, f"Meshy no pudo terminar el {m['tipo']}: {err}", "Meshy")
+            else:
+                _actualizar(m["id"], estado=estado, progreso=progreso)
+        except Exception as e:
+            log.warning("No se pudo guardar el resultado de Meshy (%s): %s", m["meshy_id"], e)
     return listar(pedido_id)
 
 

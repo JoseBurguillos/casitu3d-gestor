@@ -25,9 +25,10 @@ class MeshyFalso:
             return {"result": f"tarea{self.n}"}
         if url.endswith("/balance"):
             return {"balance": 994}
-        if "/build/" in url:
+        if "/image-to-3d/" in url:
             return {"status": "SUCCEEDED", "progress": 100, "consumed_credits": 30,
-                    "model_urls": {"glb": "https://assets.meshy.ai/m.glb"}, "thumbnail_url": "https://assets.meshy.ai/t.png"}
+                    "model_urls": {"glb": "https://assets.meshy.ai/m.glb", "stl": "https://assets.meshy.ai/m.stl"},
+                    "thumbnail_url": "https://assets.meshy.ai/t.png"}
         return {"status": "SUCCEEDED", "progress": 100, "image_urls": ["https://assets.meshy.ai/i.png"]}
 
     def descargar(self, url, nombre):
@@ -61,35 +62,39 @@ def test_flujo_boceto_cambio_y_modelo(cliente, monkeypatch):
     # Catálogo: nunca se genera
     assert cliente.post(f"/api/pedidos/7000/lineas/{catalogo}/boceto").status_code == 400
 
-    # 1. Boceto desde la foto principal (estilo vinilo cabezón)
+    # 1. Boceto: fotos del cliente + nuestra figura de estilo + instrucciones + prompt
     r = cliente.post(f"/api/pedidos/7000/lineas/{personal}/boceto").json()
-    assert m.creadas[0] == ("/creative-lab/vinyl-figure/v1/prototype", {"image_url": FOTO, "name": "Pedido 7000"})
+    ruta, cuerpo = m.creadas[0]
+    assert ruta == "/v1/image-to-image" and cuerpo["ai_model"] == "nano-banana-2"
+    assert cuerpo["reference_image_urls"][0] == FOTO
+    assert cuerpo["reference_image_urls"][-1].startswith("data:image/png;base64,")      # estilo de la casa
+    assert "LAST reference image" in cuerpo["prompt"] and "Chaqueta negra" in cuerpo["prompt"]
     assert r["pedido"]["modelo"] == "generando"
     r = cliente.get("/api/pedidos/7000/modelos").json()
     boceto = r["modelos"][0]
     assert boceto["estado"] == "SUCCEEDED" and boceto["archivo"].endswith(".png")
     assert r["pedido"]["modelo"] == "revisar"
 
-    # 2. Cambio por chat: edita el boceto con las reglas de filamento y crea un boceto nuevo
+    # 2. Cambio por chat sobre el último boceto
     cliente.post(f"/api/pedidos/7000/lineas/{personal}/cambio", json={"instrucciones": "pelo más corto"})
     ruta, cuerpo = m.creadas[1]
-    assert ruta == "/v1/image-to-image" and cuerpo["ai_model"] == "nano-banana"
-    assert "pelo más corto" in cuerpo["prompt"] and "Blond hair must be white" in cuerpo["prompt"]
-    assert cuerpo["reference_image_urls"][0].startswith("data:image/png;base64,")
-    cliente.get("/api/pedidos/7000/modelos")          # la edición termina y encadena un boceto nuevo
-    assert m.creadas[2][0] == "/creative-lab/vinyl-figure/v1/prototype"
+    assert ruta == "/v1/image-to-image" and cuerpo["input_task_id"] == "tarea1"
+    assert "pelo más corto" in cuerpo["prompt"]
     cliente.get("/api/pedidos/7000/modelos")
     bocetos = [x for x in meshy.listar(7000) if x["tipo"] == "boceto" and x["archivo"]]
     assert len(bocetos) == 2 and bocetos[-1]["instrucciones"] == "pelo más corto"
 
-    # 3. Modelo 3D desde el último boceto
+    # 3. Modelo 3D (GLB + STL) desde el último boceto
     cliente.post(f"/api/pedidos/7000/lineas/{personal}/modelo3d")
-    assert m.creadas[3] == ("/creative-lab/vinyl-figure/v1/build", {"input_task_id": "tarea3", "name": "Pedido 7000"})
+    ruta, cuerpo = m.creadas[2]
+    assert ruta == "/v1/image-to-3d" and cuerpo["input_task_id"] == "tarea2"
+    assert "stl" in cuerpo["target_formats"] and cuerpo["origin_at"] == "bottom"
     modelos = cliente.get("/api/pedidos/7000/modelos").json()["modelos"]
     glb = [x for x in modelos if x["tipo"] == "modelo"][0]
-    assert glb["archivo"].endswith(".glb")
+    assert glb["archivo"].endswith(".glb") and glb["extra"].endswith(".stl")
     r = cliente.get(f"/api/modelos/{glb['id']}/archivo?descargar=1")
     assert r.status_code == 200 and r.content == b"glTF" and "attachment" in r.headers["content-disposition"]
+    assert cliente.get(f"/api/modelos/{glb['id']}/extra?descargar=1").status_code == 200
 
     assert cliente.get("/api/meshy/saldo").json()["balance"] == 994
     textos = [a["texto"] for a in db.obtener_pedido(7000)["actividad"]]
@@ -105,10 +110,20 @@ def test_pedido_nuevo_genera_boceto_solo(cliente, monkeypatch):
     meshy.iniciar()
     from .test_shopify import PEDIDO, enviar
     enviar(cliente, PEDIDO)
-    assert m.creadas and m.creadas[0][0].endswith("/prototype")
+    assert m.creadas and m.creadas[0][0] == "/v1/image-to-image"
     assert db.obtener_pedido(1095)["modelo"] == "generando"
 
 
 @pytest.fixture(autouse=True)
 def _carpeta_temporal(tmp_path, monkeypatch):
     monkeypatch.setattr(meshy, "CARPETA", tmp_path / "modelos")
+
+
+def test_prompt_y_referencia_segun_producto():
+    assert meshy.tipo_figura("Mascota 3D personalizada") == "mascota"
+    assert meshy.tipo_figura("Pareja 3D personalizada") == "pareja"
+    assert meshy.tipo_figura("Funko Pop personalizado desde foto") == "persona"
+    p = meshy.prompt_boceto("Mascota 3D personalizada", {"Color de la base": "Negro", "Instrucciones": "Que ponga EROS"}, 2)
+    assert "pet" in p and "in Negro color" in p and "EROS" in p and "first 2 image(s)" in p
+    for t in ("persona", "mascota", "pareja"):
+        assert (meshy.ESTILO / f"{t}.png").exists()

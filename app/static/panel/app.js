@@ -245,7 +245,7 @@ async function marcarCaja(pid, lineaId, hecha){
 
 // --- Meshy: boceto, chat de cambios y modelo 3D ------------------------------
 let refrescoMeshy = null;
-const estadoTxt = {boceto: 'Meshy está dibujando el boceto', edicion: 'Aplicando tus cambios al boceto', modelo: 'Meshy está creando el modelo 3D'};
+const estadoTxt = m => m.tipo === 'modelo' ? 'Meshy está creando el modelo 3D' : m.instrucciones ? 'Aplicando tu cambio al boceto' : 'Meshy está dibujando el boceto con vuestro estilo';
 async function cargarModelos(pid){
   clearTimeout(refrescoMeshy);
   const caja = document.getElementById('meshy'); if (!caja || abierto !== pid) return;
@@ -262,7 +262,7 @@ async function cargarModelos(pid){
 function bloqueMeshy(p, l, ms){
   const at = Object.entries(l.atributos || {});
   const foto = at.find(([k,v]) => /^foto principal/i.test(k) && esUrl(v)) || at.find(([,v]) => esUrl(v));
-  const bocetos = ms.filter(m => m.tipo === 'boceto' && m.estado === 'SUCCEEDED' && m.archivo);
+  const bocetos = ms.filter(m => m.tipo !== 'modelo' && m.estado === 'SUCCEEDED' && m.archivo);
   const actual = bocetos[bocetos.length - 1];
   const modelo = [...ms].reverse().find(m => m.tipo === 'modelo' && m.estado === 'SUCCEEDED' && m.archivo);
   const enCurso = ms.filter(m => ['PENDING','IN_PROGRESS'].includes(m.estado));
@@ -275,19 +275,21 @@ function bloqueMeshy(p, l, ms){
       <figure>${actual ? `<a href="${img(actual)}" target="_blank" rel="noopener"><img src="${img(actual)}" alt="Boceto"></a>` : '<div class="vacio">Sin boceto</div>'}<figcaption>Boceto${bocetos.length > 1 ? ` (versión ${bocetos.length})` : ''}</figcaption></figure>
       <figure class="visor">${modelo ? `<model-viewer src="${img(modelo)}" camera-controls auto-rotate shadow-intensity="1" alt="Modelo 3D"></model-viewer>` : '<div class="vacio">Sin modelo 3D</div>'}<figcaption>Modelo 3D</figcaption></figure>
     </div>
-    ${enCurso.map(m => `<div class="progreso"><span>${estadoTxt[m.tipo]}${m.instrucciones ? `: «${esc(m.instrucciones)}»` : ''}…</span><b>${m.progreso || 0}%</b><i style="width:${m.progreso || 3}%"></i></div>`).join('')}
+    ${enCurso.map(m => `<div class="progreso"><span>${estadoTxt(m)}${m.instrucciones ? `: «${esc(m.instrucciones)}»` : ''}…</span><b>${m.progreso || 0}%</b><i style="width:${m.progreso || 3}%"></i></div>`).join('')}
     ${fallo && !enCurso.length ? `<p class="error">Meshy no pudo terminar el último paso: ${esc(fallo.error)}</p>` : ''}
-    ${!ms.length ? `<button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')" ${foto ? '' : 'disabled'}>Generar boceto (6 créditos)</button>` : ''}
+    ${!ms.length || ms.every(m => m.estado === 'FAILED') ? `<button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')" ${foto ? '' : 'disabled'}>Generar boceto (6 créditos)</button>` : ''}
     ${actual && !enCurso.length ? `
       <div class="chat">
         <textarea id="cambio-${l.id}" rows="2" placeholder="Pide un cambio al boceto, por ejemplo: pelo más corto, camiseta negra, quitar las gafas…"></textarea>
-        <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'cambio')">Pedir cambio (≈9 créditos)</button>
+        <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'cambio')">Pedir cambio (6 créditos)</button>
       </div>
       <div class="btns">
         <button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'modelo3d')">${modelo ? 'Volver a crear el 3D' : 'Boceto bien: crear modelo 3D'} (30 créditos)</button>
         ${modelo ? `<a class="btn" href="${img(modelo)}?descargar=1">Descargar GLB</a>` : ''}
+        <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')">Boceto nuevo desde las fotos (6 créditos)</button>
+        ${modelo && modelo.extra ? `<a class="btn" href="/api/modelos/${modelo.id}/extra?descargar=1">Descargar STL</a>` : ''}
       </div>` : ''}
-    ${ms.some(m => m.tipo === 'edicion') ? `<details class="historial"><summary>Cambios pedidos</summary><ul>${ms.filter(m => m.tipo === 'edicion').map(m => `<li>${esc(m.instrucciones)}</li>`).join('')}</ul></details>` : ''}
+    ${ms.some(m => m.instrucciones) ? `<details class="historial"><summary>Cambios pedidos</summary><ul>${ms.filter(m => m.instrucciones).map(m => `<li>${esc(m.instrucciones)}</li>`).join('')}</ul></details>` : ''}
   </div>`;
 }
 async function accionMeshy(pid, lid, accion){
