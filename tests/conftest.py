@@ -9,7 +9,8 @@ import pytest
 _tmp = Path(tempfile.mkdtemp())
 os.environ["DATOS_DIR"] = str(_tmp)
 os.environ["DB_PATH"] = str(_tmp / "test.db")
-os.environ.pop("RAILWAY_ENVIRONMENT", None)
+for _v in ("RAILWAY_ENVIRONMENT", "RAILWAY_ENVIRONMENT_NAME", "RAILWAY_PROJECT_ID"):
+    os.environ.pop(_v, None)
 os.environ["SHOPIFY_CLIENT_SECRET"] = "secreto-de-test"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

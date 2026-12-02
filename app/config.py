@@ -17,7 +17,8 @@ DATOS = Path(os.environ.get("DATOS_DIR", RAIZ / "datos"))
 DATOS.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = Path(os.environ.get("DB_PATH", DATOS / "casitu3d.db"))
-PRODUCCION = bool(os.environ.get("RAILWAY_ENVIRONMENT"))
+# Railway define alguna de estas variables en sus servidores.
+PRODUCCION = any(os.environ.get(v) for v in ("RAILWAY_ENVIRONMENT", "RAILWAY_ENVIRONMENT_NAME", "RAILWAY_PROJECT_ID"))
 
 
 def _clave_secreta() -> str:

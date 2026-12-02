@@ -85,7 +85,7 @@ def test_desde_graphql():
          "customer": {"firstName": "Ester", "lastName": "E"}, "shippingAddress": {"firstName": "Ester", "lastName": "E", "city": "Leganés"},
          "totalPriceSet": {"shopMoney": {"amount": "29.99"}},
          "lineItems": {"nodes": [{"title": "LUCHO RK Y LA PANTERA", "variantTitle": "Sin caja", "quantity": 1,
-                                  "originalUnitPriceSet": {"shopMoney": {"amount": "25.0"}}, "product": {"id": "p"},
+                                  "originalUnitPriceSet": {"shopMoney": {"amount": "25.0"}}, "requiresShipping": True,
                                   "customAttributes": []}]}}
     pedido, lineas = shopify.desde_graphql(o)
     assert pedido["id"] == 1074 and pedido["fase"] == 1 and lineas[0]["variante"] == "Sin caja"

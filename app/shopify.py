@@ -49,7 +49,7 @@ def graphql(consulta: str, variables: dict | None = None) -> dict:
     r.raise_for_status()
     datos = r.json()
     if datos.get("errors"):
-        raise RuntimeError(f"Shopify devolvió un error: {datos['errors']}")
+        raise RuntimeError(f"Shopify devolvió un error: {datos['errors'][0].get('message', datos['errors'][0])}")
     return datos["data"]
 
 
@@ -123,12 +123,12 @@ def desde_webhook(o: dict) -> tuple[dict, list[dict]]:
 def desde_graphql(o: dict) -> tuple[dict, list[dict]]:
     """Pedido tal como lo devuelve la API GraphQL (al importar)."""
     dir_ = o.get("shippingAddress") or {}
-    cli = o.get("customer") or {}
+    cli = {}
     lineas = [{
         "producto": li["title"], "variante": li.get("variantTitle") or "", "cantidad": li["quantity"],
         "precio": float(li["originalUnitPriceSet"]["shopMoney"]["amount"]),
         "atributos": {a["key"]: a["value"] for a in li.get("customAttributes") or [] if not a["key"].startswith("_")},
-        "es_producto": li.get("product") is not None,
+        "es_producto": li.get("requiresShipping", True),   # las propinas no requieren envío
     } for li in o["lineItems"]["nodes"]]
     return construir_pedido(
         numero=numero_pedido(o["name"]), shopify_id=o["id"], creado=_fecha_local(o["createdAt"]),
@@ -161,13 +161,12 @@ query($cursor: String) {
     pageInfo { hasNextPage endCursor }
     nodes {
       id name createdAt cancelledAt email
-      customer { firstName lastName }
       shippingAddress { firstName lastName city }
       totalPriceSet { shopMoney { amount } }
       lineItems(first: 50) { nodes {
         title variantTitle quantity
         originalUnitPriceSet { shopMoney { amount } }
-        product { id }
+        requiresShipping
         customAttributes { key value }
       } }
     }
