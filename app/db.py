@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS pedidos (
     ciudad TEXT DEFAULT '',
     creado TEXT NOT NULL,                -- fecha del pedido (AAAA-MM-DD)
     personalizado INTEGER NOT NULL DEFAULT 0,
-    fase INTEGER NOT NULL DEFAULT 1,     -- 0 revisar modelo, 1 imprimiendo, 2 pintando, 3 por enviar, 4 enviado
+    fase INTEGER NOT NULL DEFAULT 1,     -- ver app/fases.py: 0 revisar modelo, 1 por imprimir … 5 enviado
     modelo TEXT,                         -- generando | revisar | aprobado | NULL
     oculto INTEGER NOT NULL DEFAULT 0,
     envio_desde TEXT NOT NULL,           -- rango de envío prometido al comprar
@@ -99,6 +99,18 @@ def iniciar():
             cols = {r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")}
             if columna not in cols:
                 con.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {tipo}")
+        _migrar_fases(con)
+
+
+def _migrar_fases(con):
+    """v2: nueva fase 'Por imprimir' (1). Las fases antiguas 1..4 pasan a 2..5.
+    Los pedidos de catálogo que la app puso sola en 'Imprimiendo' (nadie los movió) van a 'Por imprimir'."""
+    if con.execute("SELECT 1 FROM ajustes WHERE clave = 'version_fases'").fetchone():
+        return
+    con.execute("UPDATE pedidos SET fase = fase + 1 WHERE fase >= 1")
+    con.execute("""UPDATE pedidos SET fase = 1 WHERE fase = 2 AND personalizado = 0
+                   AND (SELECT COUNT(*) FROM actividad a WHERE a.pedido_id = pedidos.id) <= 1""")
+    con.execute("INSERT INTO ajustes (clave, valor) VALUES ('version_fases', '2')")
 
 
 # --- Ajustes --------------------------------------------------------------

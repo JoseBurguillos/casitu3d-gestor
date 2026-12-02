@@ -47,6 +47,12 @@ SHOPIFY_CLIENT_SECRET = os.environ.get("SHOPIFY_CLIENT_SECRET", "")
 SHOPIFY_API_VERSION = os.environ.get("SHOPIFY_API_VERSION", "2026-10")
 ZONA_HORARIA = "Europe/Madrid"
 
+# Meshy (boceto estilo Funko y modelo 3D)
+MESHY_API_KEY = os.environ.get("MESHY_API_KEY", "")
+MESHY_ESTILO = os.environ.get("MESHY_ESTILO", "vinyl-figure")          # vinyl-figure (cabezón) o figure (chibi)
+MESHY_MODELO_IMAGEN = os.environ.get("MESHY_MODELO_IMAGEN", "nano-banana")   # para los cambios pedidos por chat
+MESHY_AUTO = os.environ.get("MESHY_AUTO", "1") == "1"   # generar el boceto solo al entrar un pedido nuevo
+
 # Valores por defecto de los ajustes editables desde el panel.
 AJUSTES_POR_DEFECTO = {
     "plazo_min": "10",          # días laborables de producción

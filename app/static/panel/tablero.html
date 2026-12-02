@@ -8,8 +8,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="app.css">
+<script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
 <style>
-.board{display:grid;grid-template-columns:repeat(5,minmax(210px,1fr));gap:14px;overflow-x:auto;padding-bottom:8px}
+.board{display:grid;grid-template-columns:repeat(6,minmax(190px,1fr));gap:14px;overflow-x:auto;padding-bottom:8px}
 .col{display:flex;flex-direction:column;gap:10px;min-height:360px;border-radius:12px;padding:4px;transition:background .15s}
 .col.over{background:rgba(45,91,255,.07);outline:2px dashed rgba(45,91,255,.35);outline-offset:-2px}
 .col-head{padding:0 4px 4px}
@@ -47,19 +48,19 @@
 </div>
 <script src="app.js"></script>
 <script>
-const AYUDA = ['Meshy ya los ha generado', 'En la impresora', 'A mano', 'Empaquetar y etiquetar', 'Ocúltalos cuando lleguen bien'];
+const AYUDA = ['Meshy ya los ha generado', 'Esperando turno de impresora', 'En la impresora', 'A mano', 'Empaquetar y etiquetar', 'Ocúltalos cuando lleguen bien'];
 // Qué pedidos se ven en el tablero
 const VISTAS = [
   {k:'visibles', n:'Tablero', f:p=>!p.oculto},
-  {k:'pendientes', n:'Pendientes', f:p=>p.fase<4},
-  {k:'enviados', n:'Enviados', c:'#12805C', f:p=>p.fase===4 && !p.oculto},
+  {k:'pendientes', n:'Pendientes', f:p=>p.fase<ENVIADO},
+  {k:'enviados', n:'Enviados', c:'#12805C', f:p=>p.fase===ENVIADO && !p.oculto},
   {k:'ocultos', n:'Ocultos', c:'var(--faint)', f:p=>!!p.oculto},
   {k:'todos', n:'Todos', f:()=>true}
 ];
 // Atajos para lo urgente
 const URGENTES = [
-  {k:'hoy', n:'Vencen hoy', c:'var(--soon)', f:p=>p.fase<4 && dias(p.limite)===0},
-  {k:'tarde', n:'Atrasados', c:'var(--late)', f:p=>p.fase<4 && dias(p.limite)<0},
+  {k:'hoy', n:'Vencen hoy', c:'var(--soon)', f:p=>p.fase<ENVIADO && dias(p.limite)===0},
+  {k:'tarde', n:'Atrasados', c:'var(--late)', f:p=>p.fase<ENVIADO && dias(p.limite)<0},
   {k:'revisar', n:'Por revisar', c:'#7C3AED', f:p=>p.modelo==='revisar'}
 ];
 const FILTROS = [...VISTAS, ...URGENTES];
@@ -89,8 +90,8 @@ function card(p){
     <p class="prod">${esc(p.producto)}</p>
     <p class="plazo"><strong>${pl.txt}</strong><span>${fecha(p.limite)}</span></p>
     <p class="pedido-el">Pedido el ${fecha(p.creado)}</p>
-    ${p.custom && p.fase<4 ? '<span class="tag">Personalizada</span>' : ''}
-    ${p.cajas.total && p.fase<4 ? (p.cajas.hechas === p.cajas.total ? '<span class="tag tag-caja-ok">Caja hecha</span>' : '<span class="tag tag-caja">Caja pendiente</span>') : ''}
+    ${p.custom && p.fase<ENVIADO ? '<span class="tag">Personalizada</span>' : ''}
+    ${p.cajas.total && p.fase<ENVIADO ? (p.cajas.hechas === p.cajas.total ? '<span class="tag tag-caja-ok">Caja hecha</span>' : '<span class="tag tag-caja">Caja pendiente</span>') : ''}
     ${p.oculto ? '<span class="tag tag-hidden">Oculto</span>' : ''}
     ${botonAccion(p)}
   </article>`;

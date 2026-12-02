@@ -91,7 +91,7 @@ h1{font-family:var(--f-display);font-weight:800;font-size:44px;line-height:1;let
 .due{border-radius:8px;padding:8px 14px;background:var(--ub);color:var(--u)}
 .due strong{display:block;font-family:var(--f-display);font-size:17px}
 .due span{font-size:12px;opacity:.85}
-.phases{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.phases{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
 .phases button{border:0;background:none;padding:0;text-align:left;font-size:12px;color:var(--faint)}
 .phases button i{display:block;height:7px;border-radius:4px;background:var(--line);margin-bottom:7px;transition:background .2s}
 .phases button.done i{background:var(--ok)}
@@ -168,3 +168,30 @@ a.linkbtn{text-decoration:none}
 .who .pedido-el{margin-top:1px}
 .modelo-fijo{align-self:flex-start;font-size:11.5px;font-weight:500;color:var(--muted);background:var(--plate);border-radius:5px;padding:3px 8px}
 .model-side .para{margin:-6px 0 0;font-size:12.5px;color:var(--muted)}
+
+/* Meshy */
+.meshy-panel{padding:20px 22px;display:flex;flex-direction:column;gap:14px}
+.meshy-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.meshy-head h3{font-family:var(--f-display);font-size:19px;margin:0}
+.meshy-head .saldo{margin-left:auto;font-size:12.5px;color:var(--muted)}
+.meshy-body{display:flex;flex-direction:column;gap:18px}
+.meshy-linea{display:flex;flex-direction:column;gap:12px}
+.meshy-linea h4{font-family:var(--f-display);font-size:15px;margin:0}
+.meshy-cols{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:10px}
+.meshy-cols figure{margin:0;display:flex;flex-direction:column;gap:6px}
+.meshy-cols img,.meshy-cols .vacio,.meshy-cols model-viewer{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;border:1px solid var(--line);background:var(--plate)}
+.meshy-cols .visor model-viewer,.meshy-cols .visor .vacio{background:linear-gradient(#18212B,#202C39)}
+.meshy-cols .vacio{display:grid;place-items:center;color:var(--faint);font-size:12px}
+.meshy-cols .visor .vacio{color:#7C8796}
+.meshy-cols figcaption{font-size:11.5px;color:var(--muted)}
+.progreso{position:relative;display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:10px 12px;border-radius:8px;background:var(--accent-bg);color:var(--accent);overflow:hidden}
+.progreso i{position:absolute;left:0;bottom:0;height:3px;background:var(--accent);transition:width .4s}
+.chat{display:flex;gap:8px;align-items:stretch}
+.chat textarea{flex:1;font:inherit;font-size:13px;border:1px solid var(--line);border-radius:8px;padding:9px 11px;resize:vertical;background:var(--surface)}
+.chat textarea:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+.historial{font-size:12.5px;color:var(--muted)}
+.historial ul{margin:6px 0 0;padding-left:18px}
+.error{margin:0;color:var(--late);font-size:13px}
+.muted{color:var(--muted);margin:0;font-size:13px}
+a.btn{text-decoration:none;display:inline-flex;align-items:center}
+@media (max-width:900px){.meshy-cols{grid-template-columns:1fr 1fr}.chat{flex-direction:column}}

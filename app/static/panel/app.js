@@ -3,6 +3,7 @@
 
 const FASES = [
   {n:'Revisar modelo', c:'#7C3AED'},
+  {n:'Por imprimir',   c:'#64748B'},
   {n:'Imprimiendo',    c:'#2D5BFF'},
   {n:'Pintando',       c:'#D6336C'},
   {n:'Por enviar',     c:'#D97706'},
@@ -64,10 +65,11 @@ const euros = n => (n || 0).toLocaleString('es-ES',{minimumFractionDigits:2})+' 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const hoyTexto = () => cap(HOY.toLocaleDateString('es-ES',{weekday:'long', day:'numeric', month:'long'}));
-const activos = () => pedidos.filter(p => p.fase < 4);
+const POR_ENVIAR = 4, ENVIADO = 5;   // índices de FASES
+const activos = () => pedidos.filter(p => p.fase < ENVIADO);
 
 function plazo(p){
-  if (p.fase === 4) return {txt:'Enviado', u:'var(--faint)', ub:'var(--plate)', k:'sent'};
+  if (p.fase === ENVIADO) return {txt:'Enviado', u:'var(--faint)', ub:'var(--plate)', k:'sent'};
   const n = dias(p.limite);
   if (n < 0)  return {txt:`Atrasado ${-n} ${-n===1?'día':'días'}`, u:'var(--late)', ub:'var(--late-bg)', k:'late'};
   if (n === 0) return {txt:'Vence hoy', u:'var(--soon)', ub:'var(--soon-bg)', k:'soon'};
@@ -80,8 +82,8 @@ function accionDe(p){
   if (p.fase === 0) return p.modelo === 'generando'
     ? {txt:'Generando modelo…', tipo:'espera'}
     : {txt:'Revisar modelo', tipo:'revisar'};
-  if (p.fase === 3) return {txt:'Marcar como enviado', tipo:'next'};
-  if (p.fase < 3) return {txt:`Pasar a ${FASES[p.fase+1].n}`, tipo:'next'};
+  if (p.fase === POR_ENVIAR) return {txt:'Marcar como enviado', tipo:'next'};
+  if (p.fase < POR_ENVIAR) return {txt:`Pasar a ${FASES[p.fase+1].n}`, tipo:'next'};
   return p.oculto ? {txt:'Volver a mostrar', tipo:'mostrar'} : {txt:'Llegó bien, ocultar', tipo:'ocultar'};
 }
 function botonAccion(p){
@@ -100,15 +102,15 @@ function ocultar(id, si){
 function mover(id, f){
   const p = get(id); if (!p || p.fase === f) return window.renderPagina?.();
   const cambios = {fase: f};
-  if (f === 4) {
+  if (f === ENVIADO) {
     // Al enviar se marca también en Shopify, que avisa al cliente con el número de seguimiento.
     const n = prompt(`Número de seguimiento del envío de ${p.cliente} (opcional):`, p.seguimiento || '');
     if (n === null) return window.renderPagina?.();          // canceló: no se envía
     cambios.seguimiento = n.trim();
   }
-  guardarCambio(id, cambios, q => f === 4
+  guardarCambio(id, cambios, q => f === ENVIADO
     ? (q.shopify_seguimiento ? `Enviado. Shopify ha avisado a ${q.nombre} con el seguimiento` : `Pedido de ${q.cliente} enviado`)
-    : f === 3 && q.shopify_enviado ? `${q.cliente} por enviar: marcado como Preparado en Shopify`
+    : f === POR_ENVIAR && q.shopify_enviado ? `${q.cliente} por enviar: marcado como Preparado en Shopify`
     : `${q.cliente} pasó a ${FASES[f].n}`);
 }
 async function reintentarShopify(id){
@@ -164,7 +166,7 @@ function cerrar(){
 function ficha(p){
   const pl = plazo(p);
   const em = {revisar:['Pendiente de revisar','var(--soon)','var(--soon-bg)'], generando:['Generando en Meshy…','var(--accent)','var(--accent-bg)'], aprobado:['Aprobado','var(--ok)','var(--ok-bg)']}[p.modelo] || null;
-  const dueTxt = p.fase === 4 ? 'Enviado' : pl.txt.replace('Faltan', 'Enviar en');
+  const dueTxt = p.fase === ENVIADO ? 'Enviado' : pl.txt.replace('Faltan', 'Enviar en');
   const ac = accionDe(p);
   document.getElementById('sheet-in').innerHTML = `
     <div class="sheet-top"><span>Pedido #${p.id}</span><button class="x" aria-label="Cerrar ficha">×</button></div>
@@ -176,16 +178,14 @@ function ficha(p){
       ${FASES.map((f,i)=>`<button data-fase="${i}" class="${i<p.fase?'done':i===p.fase?'now':''}" aria-pressed="${i===p.fase}" ${i===0&&!p.custom?'disabled':''}><i></i>${f.n}</button>`).join('')}
     </div>
     ${p.custom ? `
-    <section class="panel model">
-      <div class="stage placeholder-stage"><p>Aquí aparecerán el boceto y el modelo 3D de Meshy.<br><small>Llega en la siguiente fase del proyecto.</small></p></div>
-      <div class="model-side">
-        <h3>Modelo 3D</h3>
-        ${p.lineas.some(l => !l.personalizada) ? `<p class="para">Solo para: ${p.lineas.filter(l => l.personalizada).map(l => esc(l.producto)).join(', ')}</p>` : ''}
+    <section class="panel meshy-panel">
+      <div class="meshy-head">
+        <h3>Modelo 3D con Meshy</h3>
         ${em ? `<span class="pill" style="color:${em[1]};background:${em[2]}">${em[0]}</span>` : ''}
-        <div class="kv"><span>Fotos</span><span>Enviadas por el cliente al comprar</span></div>
-        <div class="kv"><span>Estilo</span><span>Funko, cabeza grande</span></div>
-        <div class="btns">${p.modelo==='revisar' && p.fase===0 ? '<button class="btn btn-accent" id="aprobar">Aprobar y mandar a imprimir</button>' : ''}</div>
+        <span class="saldo" id="saldo"></span>
       </div>
+      <div id="meshy" class="meshy-body"><p class="muted">Cargando…</p></div>
+      ${p.modelo !== 'aprobado' && p.fase === 0 ? '<div class="btns"><button class="btn btn-accent" id="aprobar">Aprobar modelo y pasar a Por imprimir</button></div>' : ''}
     </section>` : ''}
     <div class="two">
       <section class="panel pad">
@@ -200,7 +200,7 @@ function ficha(p){
         <div class="kv"><span>Ciudad</span><span>${esc(p.ciudad)}</span></div>
         <label class="kv"><span>Nº de seguimiento</span></label>
         <input class="campo" id="tracking" value="${esc(p.seguimiento)}" placeholder="Lo verá el cliente al enviarse">
-        ${p.fase >= 3 && p.shopify_id ? (p.shopify_enviado
+        ${p.fase >= POR_ENVIAR && p.shopify_id ? (p.shopify_enviado
           ? `<div class="kv"><span>Shopify</span><span style="color:var(--ok)">Preparado ✓${p.shopify_seguimiento ? ', cliente avisado' : ''}</span></div>`
           : `<button class="btn btn-sm" onclick="reintentarShopify(${p.id})" style="align-self:flex-start">Marcar como Preparado en Shopify</button>`) : ''}
         <a class="linkbtn" href="/seguimiento/${p.id}" target="_blank" rel="noopener">Ver lo que ve el cliente</a>
@@ -213,6 +213,7 @@ function ficha(p){
   s.querySelector('.x').onclick = cerrar;
   s.querySelectorAll('.phases button').forEach(b => b.onclick = () => mover(p.id, +b.dataset.fase));
   const ap = document.getElementById('aprobar'); if (ap) ap.onclick = () => mover(p.id, 1);
+  if (p.custom) cargarModelos(p.id);
   const sg = document.getElementById('siguiente'); if (sg) sg.onclick = () => ejecutarAccion(p.id);
   const nt = document.getElementById('nota'); nt.onchange = () => guardarCambio(p.id, {nota: nt.value}, () => 'Nota guardada');
   const tr = document.getElementById('tracking'); tr.onchange = () => guardarCambio(p.id, {seguimiento: tr.value.trim()}, () => 'Número de seguimiento guardado');
@@ -240,6 +241,68 @@ async function marcarCaja(pid, lineaId, hecha){
     pedidos = pedidos.map(x => x.id === p.id ? p : x); ficha(p); window.renderPagina?.();
     toast(hecha ? 'Caja marcada como hecha' : 'Caja marcada como pendiente');
   } catch (e) { toast(e.message); }
+}
+
+// --- Meshy: boceto, chat de cambios y modelo 3D ------------------------------
+let refrescoMeshy = null;
+const estadoTxt = {boceto: 'Meshy está dibujando el boceto', edicion: 'Aplicando tus cambios al boceto', modelo: 'Meshy está creando el modelo 3D'};
+async function cargarModelos(pid){
+  clearTimeout(refrescoMeshy);
+  const caja = document.getElementById('meshy'); if (!caja || abierto !== pid) return;
+  try {
+    const r = await api(`/api/pedidos/${pid}/modelos`);
+    const p = normalizar(r.pedido); pedidos = pedidos.map(x => x.id === p.id ? p : x);
+    if (!r.configurado) { caja.innerHTML = '<p class="muted">Meshy aún no está conectado. Falta poner la clave <code>MESHY_API_KEY</code> en Railway.</p>'; return; }
+    caja.innerHTML = p.lineas.filter(l => l.personalizada).map(l => bloqueMeshy(p, l, r.modelos.filter(m => m.linea_id === l.id))).join('');
+    if (r.modelos.some(m => ['PENDING','IN_PROGRESS'].includes(m.estado))) refrescoMeshy = setTimeout(() => cargarModelos(pid), 8000);
+    else window.renderPagina?.();
+    api('/api/meshy/saldo').then(s => { const e = document.getElementById('saldo'); if (e && s.configurado) e.textContent = `Saldo: ${s.balance} créditos`; }).catch(() => {});
+  } catch (e) { caja.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+}
+function bloqueMeshy(p, l, ms){
+  const at = Object.entries(l.atributos || {});
+  const foto = at.find(([k,v]) => /^foto principal/i.test(k) && esUrl(v)) || at.find(([,v]) => esUrl(v));
+  const bocetos = ms.filter(m => m.tipo === 'boceto' && m.estado === 'SUCCEEDED' && m.archivo);
+  const actual = bocetos[bocetos.length - 1];
+  const modelo = [...ms].reverse().find(m => m.tipo === 'modelo' && m.estado === 'SUCCEEDED' && m.archivo);
+  const enCurso = ms.filter(m => ['PENDING','IN_PROGRESS'].includes(m.estado));
+  const fallo = [...ms].reverse().find(m => m.estado === 'FAILED');
+  const img = m => `/api/modelos/${m.id}/archivo`;
+  return `<div class="meshy-linea">
+    <h4>${esc(l.producto)}</h4>
+    <div class="meshy-cols">
+      <figure>${foto ? `<a href="${esc(foto[1])}" target="_blank" rel="noopener"><img src="${esc(foto[1])}" alt="Foto del cliente"></a>` : '<div class="vacio">Sin foto</div>'}<figcaption>Foto del cliente</figcaption></figure>
+      <figure>${actual ? `<a href="${img(actual)}" target="_blank" rel="noopener"><img src="${img(actual)}" alt="Boceto"></a>` : '<div class="vacio">Sin boceto</div>'}<figcaption>Boceto${bocetos.length > 1 ? ` (versión ${bocetos.length})` : ''}</figcaption></figure>
+      <figure class="visor">${modelo ? `<model-viewer src="${img(modelo)}" camera-controls auto-rotate shadow-intensity="1" alt="Modelo 3D"></model-viewer>` : '<div class="vacio">Sin modelo 3D</div>'}<figcaption>Modelo 3D</figcaption></figure>
+    </div>
+    ${enCurso.map(m => `<div class="progreso"><span>${estadoTxt[m.tipo]}${m.instrucciones ? `: «${esc(m.instrucciones)}»` : ''}…</span><b>${m.progreso || 0}%</b><i style="width:${m.progreso || 3}%"></i></div>`).join('')}
+    ${fallo && !enCurso.length ? `<p class="error">Meshy no pudo terminar el último paso: ${esc(fallo.error)}</p>` : ''}
+    ${!ms.length ? `<button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')" ${foto ? '' : 'disabled'}>Generar boceto (6 créditos)</button>` : ''}
+    ${actual && !enCurso.length ? `
+      <div class="chat">
+        <textarea id="cambio-${l.id}" rows="2" placeholder="Pide un cambio al boceto, por ejemplo: pelo más corto, camiseta negra, quitar las gafas…"></textarea>
+        <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'cambio')">Pedir cambio (≈9 créditos)</button>
+      </div>
+      <div class="btns">
+        <button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'modelo3d')">${modelo ? 'Volver a crear el 3D' : 'Boceto bien: crear modelo 3D'} (30 créditos)</button>
+        ${modelo ? `<a class="btn" href="${img(modelo)}?descargar=1">Descargar GLB</a>` : ''}
+      </div>` : ''}
+    ${ms.some(m => m.tipo === 'edicion') ? `<details class="historial"><summary>Cambios pedidos</summary><ul>${ms.filter(m => m.tipo === 'edicion').map(m => `<li>${esc(m.instrucciones)}</li>`).join('')}</ul></details>` : ''}
+  </div>`;
+}
+async function accionMeshy(pid, lid, accion){
+  let body;
+  if (accion === 'cambio') {
+    const t = document.getElementById(`cambio-${lid}`).value.trim();
+    if (t.length < 3) return toast('Escribe qué quieres cambiar');
+    body = JSON.stringify({instrucciones: t});
+  }
+  if (accion === 'modelo3d' && !confirm('Se creará el modelo 3D con este boceto (30 créditos de Meshy). ¿Seguimos?')) return;
+  try {
+    await api(`/api/pedidos/${pid}/lineas/${lid}/${accion}`, {method:'POST', body});
+    toast({boceto:'Meshy está dibujando el boceto', cambio:'Cambio enviado a Meshy', modelo3d:'Meshy está creando el modelo 3D'}[accion]);
+    cargarModelos(pid);
+  } catch (e) { toast(e.message, 6000); }
 }
 
 // --- Figura 3D en CSS (decoración de la pantalla de acceso) ---------------

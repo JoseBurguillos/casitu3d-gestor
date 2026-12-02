@@ -4,6 +4,8 @@ Todavía no tiene en cuenta festivos; se podrán añadir como una lista de fecha
 """
 from datetime import date, timedelta
 
+from .fases import ENVIADO, POR_ENVIAR
+
 
 def es_laborable(d: date) -> bool:
     return d.weekday() < 5
@@ -33,11 +35,11 @@ def estimacion(fase: int, envio_desde: date, envio_hasta: date, enviado_el: date
                hoy: date, t_min: int, t_max: int) -> dict:
     """Rango de envío y de llegada que se enseña al cliente según cómo va el pedido.
 
-    fase: 0 revisar modelo, 1 imprimiendo, 2 pintando, 3 por enviar, 4 enviado.
+    fase: ver app/fases.py (REVISAR … ENVIADO).
     """
-    if fase >= 4 and enviado_el:
+    if fase >= ENVIADO and enviado_el:
         desde = hasta = enviado_el
-    elif fase == 3:
+    elif fase == POR_ENVIAR:
         # Ya está empaquetado: sale el próximo día laborable.
         desde = hasta = primer_laborable(hoy)
     else:

@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from . import config, db, fechas
+from . import config, db, fases, fechas
 
 # --- Acceso a la API ------------------------------------------------------
 _token = {"valor": "", "caduca": 0.0}
@@ -88,7 +88,7 @@ def construir_pedido(*, numero: int, shopify_id: str, creado: date, nombre: str,
     pedido = {
         "id": numero, "shopify_id": shopify_id, "nombre": nombre or "Cliente", "apellidos": apellidos or "",
         "email": email or "", "ciudad": ciudad or "", "creado": creado, "personalizado": int(personalizado),
-        "fase": 0 if personalizado else 1, "modelo": "revisar" if personalizado else None,
+        "fase": fases.REVISAR if personalizado else fases.POR_IMPRIMIR, "modelo": "revisar" if personalizado else None,
         "envio_desde": desde, "envio_hasta": hasta, "total": total, "nota": "",
     }
     return pedido, lineas
@@ -185,7 +185,7 @@ def importar_abiertos() -> tuple[int, int]:
         cursor = datos["pageInfo"]["endCursor"]
 
 
-NOTAS_FASE = ["Revisando el modelo 3D", "Imprimiendo", "Pintando", "Preparando el envío"]
+NOTAS_FASE = {fases.IMPRIMIENDO: "Imprimiendo", fases.PINTANDO: "Pintando"}
 
 
 def _pendientes(shopify_id: str) -> list[str]:

@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="app.css">
+<script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
 <style>
 .cal-bar{display:flex;align-items:center;gap:10px}
 .cal-bar h2{font-family:var(--f-display);font-size:26px;font-weight:800;margin:0 8px 0 0;min-width:220px;letter-spacing:-.015em}
@@ -72,13 +73,13 @@ window.renderPagina = function(){
   let html = DOW.map(d => `<div class="dow">${d}</div>`).join('');
   for (let d = new Date(ini); d <= fin; d.setDate(d.getDate()+1)) {
     const k = iso(d), del = pedidos.filter(p => p.limite === k && !p.oculto).sort((a,b)=>a.fase-b.fase);
-    const pend = del.filter(p => p.fase < 4).length;
+    const pend = del.filter(p => p.fase < ENVIADO).length;
     const cls = [d.getMonth()!==vista.getMonth()?'out':'', d.getDay()%6===0?'we':'', k===iso(HOY)?'today':''].join(' ');
     const max = expandido === k ? 99 : 3;
     html += `<div class="cell ${cls}">
       <div class="n"><b>${d.getDate()}</b>${pend?`<small>${pend} ${pend===1?'entrega':'entregas'}</small>`:''}</div>
-      ${del.slice(0,max).map(p => { const late = p.fase<4 && dias(p.limite)<0;
-        return `<button class="chip ${late?'late':''} ${p.fase===4?'sent':''}" data-id="${p.id}" style="--pc:${FASES[p.fase].c}" title="${esc(p.cliente)}: ${FASES[p.fase].n}"><i></i><span>${esc(p.cliente)}</span></button>`; }).join('')}
+      ${del.slice(0,max).map(p => { const late = p.fase<ENVIADO && dias(p.limite)<0;
+        return `<button class="chip ${late?'late':''} ${p.fase===ENVIADO?'sent':''}" data-id="${p.id}" style="--pc:${FASES[p.fase].c}" title="${esc(p.cliente)}: ${FASES[p.fase].n}"><i></i><span>${esc(p.cliente)}</span></button>`; }).join('')}
       ${del.length > max ? `<button class="more" data-dia="${k}">Ver ${del.length-max} más</button>` : ''}
       ${pend ? `<div class="load" style="--lw:${Math.min(pend/4,1)*100}%;--lc:${pend>=3?'var(--soon)':'var(--ok)'}"><div></div></div>` : ''}
     </div>`;

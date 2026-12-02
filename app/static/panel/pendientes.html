@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="app.css">
+<script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
 <style>
 .list{max-width:860px;display:flex;flex-direction:column;gap:30px}
 .group h2{display:flex;align-items:baseline;gap:10px;font-family:var(--f-display);font-size:20px;font-weight:700;margin:0 0 12px}
@@ -66,7 +67,7 @@ window.renderPagina = function(){
       <div class="rows">${items.map(fila).join('')}</div></section>`;
   }).join('');
   document.getElementById('list').innerHTML = html || `<div class="vacio">${q ? 'Ningún pedido coincide con la búsqueda.' : 'No queda nada pendiente. Buen trabajo.'}</div>`;
-  const env = pedidos.filter(p => p.fase === 4 && !p.oculto).length, oc = pedidos.filter(p => p.oculto).length;
+  const env = pedidos.filter(p => p.fase === ENVIADO && !p.oculto).length, oc = pedidos.filter(p => p.oculto).length;
   document.getElementById('done').textContent = env || oc ? `No aparecen aquí ${env} ${env===1?'pedido enviado':'pedidos enviados'} ni ${oc} ${oc===1?'oculto':'ocultos'}. Están en el tablero, en los filtros Enviados y Ocultos.` : '';
 };
 function fila(p){

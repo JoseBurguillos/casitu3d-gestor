@@ -9,22 +9,24 @@ from contextlib import asynccontextmanager
 from datetime import date
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, config, db, fechas, shopify
+from . import auth, config, db, fases, fechas, meshy, shopify
+from .fases import ENVIADO, IMPRIMIENDO, PINTANDO, POR_ENVIAR, POR_IMPRIMIR, REVISAR
 
 log = logging.getLogger("casitu3d")
-FASES = ["Revisar modelo", "Imprimiendo", "Pintando", "Por enviar", "Enviado"]
+FASES = fases.NOMBRES
 ESTATICOS = config.BASE / "static"
 
 
 @asynccontextmanager
 async def arranque(_app):
     db.iniciar()
+    meshy.iniciar()
     # Usuario del taller definido en variables de Railway (PANEL_USUARIO y PANEL_CLAVE_HASH).
     if config.PANEL_USUARIO and config.PANEL_CLAVE_HASH:
         db.crear_usuario(config.PANEL_USUARIO, config.PANEL_NOMBRE, config.PANEL_CLAVE_HASH)
@@ -84,7 +86,7 @@ def pedidos(_: dict = Depends(socio)):
 
 
 class Cambio(BaseModel):
-    fase: int | None = Field(default=None, ge=0, le=4)
+    fase: int | None = Field(default=None, ge=REVISAR, le=ENVIADO)
     oculto: bool | None = None
     modelo: Literal["generando", "revisar", "aprobado"] | None = None
     nota: str | None = Field(default=None, max_length=2000)
@@ -101,17 +103,17 @@ def cambiar_pedido(pedido_id: int, cambio: Cambio, u: dict = Depends(socio)):
         raise HTTPException(400, "Los productos de catálogo tienen un modelo fijo: no se genera ni se cambia")
     notas = []
     if "fase" in c and c["fase"] != p["fase"]:
-        if c["fase"] == 0 and not p["personalizado"]:
+        if c["fase"] == REVISAR and not p["personalizado"]:
             raise HTTPException(400, "Los pedidos de catálogo no tienen modelo que revisar")
-        if c["fase"] >= 1 and p["modelo"] == "revisar":
+        if c["fase"] > REVISAR and p["modelo"] == "revisar":
             c["modelo"] = "aprobado"
             notas.append("Modelo aprobado")
-        if c["fase"] < 4:
+        if c["fase"] < ENVIADO:
             c["oculto"] = False
             c["enviado_el"] = None
         else:
             c["enviado_el"] = date.today().isoformat()
-        notas.append("Marcado como enviado" if c["fase"] == 4 else f"Pasó a {FASES[c['fase']]}")
+        notas.append("Marcado como enviado" if c["fase"] == ENVIADO else f"Pasó a {FASES[c['fase']]}")
     if "oculto" in c and c["oculto"] != p["oculto"] and "fase" not in cambio.model_fields_set:
         notas.append("Entregado y ocultado" if c["oculto"] else "Vuelto a mostrar")
     if "nota" in c and c["nota"] != p["nota"]:
@@ -122,10 +124,10 @@ def cambiar_pedido(pedido_id: int, cambio: Cambio, u: dict = Depends(socio)):
     for n in notas:
         db.anotar(pedido_id, n, u["nombre"])
     aviso = ""
-    if c.get("fase") in (1, 2) and c["fase"] != p["fase"]:
+    if c.get("fase") in (IMPRIMIENDO, PINTANDO) and c["fase"] != p["fase"]:
         # Mientras se genera/revisa el modelo no se toca Shopify; al imprimir pasa a "En curso".
         aviso = sincronizar_en_curso(pedido_id, c["fase"])
-    elif c.get("fase") in (3, 4) or ("seguimiento" in c and p["fase"] == 4):
+    elif c.get("fase") in (POR_ENVIAR, ENVIADO) or ("seguimiento" in c and p["fase"] == ENVIADO):
         aviso = sincronizar_shopify(pedido_id)
     return {**db.obtener_pedido(pedido_id), "aviso": aviso}
 
@@ -147,20 +149,20 @@ def sincronizar_shopify(pedido_id: int) -> str:
     """Por enviar -> 'Preparado' en Shopify (sin avisar todavía al cliente).
     Enviado -> se añade el nº de seguimiento y Shopify manda al cliente el correo de envío."""
     p = db.obtener_pedido(pedido_id)
-    if not p["shopify_id"] or p["fase"] < 3:
+    if not p["shopify_id"] or p["fase"] < POR_ENVIAR:
         return ""
     if not shopify.configurado():
         return "" if p["shopify_enviado"] else "Shopify no está conectado: márcalo como Preparado en Shopify a mano."
     transportista, numero = db.ajustes()["transportista"], p["seguimiento"]
     try:
         if not p["shopify_enviado"]:
-            avisar = p["fase"] == 4 and bool(numero)
+            avisar = p["fase"] == ENVIADO and bool(numero)
             fid = shopify.marcar_preparado(p["shopify_id"], numero, transportista, avisar=avisar)
             db.actualizar_pedido(pedido_id, {"shopify_enviado": 1, "shopify_fulfillment": fid,
                                              "shopify_seguimiento": numero if avisar else ""})
             db.anotar(pedido_id, "Marcado como Preparado en Shopify" + (" y avisado el cliente" if avisar else ""),
                       "Shopify")
-        elif p["fase"] == 4 and numero and numero != p["shopify_seguimiento"] and p["shopify_fulfillment"]:
+        elif p["fase"] == ENVIADO and numero and numero != p["shopify_seguimiento"] and p["shopify_fulfillment"]:
             shopify.anadir_seguimiento(p["shopify_fulfillment"], numero, transportista)
             db.actualizar_pedido(pedido_id, {"shopify_seguimiento": numero})
             db.anotar(pedido_id, "Nº de seguimiento enviado al cliente desde Shopify", "Shopify")
@@ -187,7 +189,7 @@ def marcar_caja(pedido_id: int, linea_id: int, caja: Caja, u: dict = Depends(soc
 @app.post("/api/pedidos/{pedido_id}/shopify-sincronizar")
 def reintentar_shopify(pedido_id: int, _: dict = Depends(socio)):
     p = db.obtener_pedido(pedido_id)
-    if not p or p["fase"] < 3:
+    if not p or p["fase"] < POR_ENVIAR:
         raise HTTPException(400, "Solo se sincronizan con Shopify pedidos por enviar o enviados")
     aviso = sincronizar_shopify(pedido_id)
     if aviso:
@@ -219,7 +221,7 @@ def cambiar_ajustes(a: Ajustes, _: dict = Depends(socio)):
 
 # --- Shopify --------------------------------------------------------------
 @app.post("/webhooks/shopify")
-async def webhook_shopify(request: Request):
+async def webhook_shopify(request: Request, tareas: BackgroundTasks):
     cuerpo = await request.body()
     if not shopify.firma_valida(cuerpo, request.headers.get("X-Shopify-Hmac-Sha256")):
         raise HTTPException(401, "Firma no válida")
@@ -227,7 +229,9 @@ async def webhook_shopify(request: Request):
     o = json.loads(cuerpo)
     try:
         if tema == "orders/create" and not o.get("cancelled_at"):
-            shopify.guardar(*shopify.desde_webhook(o), origen="Pedido recibido de Shopify")
+            pedido, lineas = shopify.desde_webhook(o)
+            if shopify.guardar(pedido, lineas, origen="Pedido recibido de Shopify") and pedido["personalizado"]:
+                tareas.add_task(bocetos_automaticos, pedido["id"])
         elif tema == "orders/cancelled":
             shopify.marcar_cancelado(o)
     except Exception:
@@ -253,6 +257,111 @@ def importar_shopify(_: dict = Depends(socio)):
     return {"nuevos": nuevos, "abiertos": vistos}
 
 
+# --- Meshy: boceto, cambios y modelo 3D ---------------------------------------
+def bocetos_automaticos(pedido_id: int):
+    """Al entrar un pedido personalizado, Meshy empieza el boceto de cada figura con foto."""
+    if not (meshy.configurado() and config.MESHY_AUTO):
+        return
+    p = db.obtener_pedido(pedido_id)
+    for l in p["lineas"]:
+        foto = meshy.foto_principal(l)
+        if l["personalizada"] and foto:
+            try:
+                meshy.generar_boceto(pedido_id, l["id"], foto)
+                db.anotar(pedido_id, f"Meshy empezó el boceto de {l['producto']}", "Meshy")
+            except Exception as e:
+                log.warning("No se pudo empezar el boceto del pedido %s: %s", pedido_id, e)
+                db.anotar(pedido_id, f"No se pudo empezar el boceto: {e}", "Meshy")
+    _resumen_modelo(pedido_id)
+
+
+def _resumen_modelo(pedido_id: int):
+    p = db.obtener_pedido(pedido_id)
+    estado = meshy.resumen(pedido_id)
+    if estado and p["fase"] == REVISAR and p["modelo"] != estado:
+        db.actualizar_pedido(pedido_id, {"modelo": estado})
+
+
+def _linea_personalizada(pedido_id: int, linea_id: int) -> tuple[dict, dict]:
+    if not meshy.configurado():
+        raise HTTPException(400, "Meshy todavía no está conectado (falta MESHY_API_KEY)")
+    p = db.obtener_pedido(pedido_id)
+    l = next((x for x in (p or {}).get("lineas", []) if x["id"] == linea_id), None)
+    if not l:
+        raise HTTPException(404, "Ese producto no existe en el pedido")
+    if not l["personalizada"]:
+        raise HTTPException(400, "Los productos de catálogo tienen un modelo fijo: no se genera")
+    return p, l
+
+
+def _meshy(accion, pedido_id: int, texto: str, usuario: str):
+    try:
+        accion()
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log.exception("Error de Meshy en el pedido %s", pedido_id)
+        raise HTTPException(502, f"Meshy dio un error: {e}")
+    db.anotar(pedido_id, texto, usuario)
+    _resumen_modelo(pedido_id)
+    return {"modelos": meshy.listar(pedido_id), "pedido": db.obtener_pedido(pedido_id)}
+
+
+@app.get("/api/pedidos/{pedido_id}/modelos")
+def modelos(pedido_id: int, _: dict = Depends(socio)):
+    if meshy.configurado():
+        meshy.actualizar_pendientes(pedido_id)
+        _resumen_modelo(pedido_id)
+    return {"modelos": meshy.listar(pedido_id), "configurado": meshy.configurado(), "pedido": db.obtener_pedido(pedido_id)}
+
+
+@app.post("/api/pedidos/{pedido_id}/lineas/{linea_id}/boceto")
+def boceto(pedido_id: int, linea_id: int, u: dict = Depends(socio)):
+    p, l = _linea_personalizada(pedido_id, linea_id)
+    foto = meshy.foto_principal(l)
+    if not foto:
+        raise HTTPException(400, "Este producto no tiene foto del cliente")
+    return _meshy(lambda: meshy.generar_boceto(pedido_id, linea_id, foto), pedido_id,
+                  f"Boceto pedido a Meshy: {l['producto']}", u["nombre"])
+
+
+class PeticionCambio(BaseModel):
+    instrucciones: str = Field(min_length=3, max_length=600)
+
+
+@app.post("/api/pedidos/{pedido_id}/lineas/{linea_id}/cambio")
+def cambio_boceto(pedido_id: int, linea_id: int, pc: PeticionCambio, u: dict = Depends(socio)):
+    _linea_personalizada(pedido_id, linea_id)
+    return _meshy(lambda: meshy.pedir_cambio(pedido_id, linea_id, pc.instrucciones.strip()), pedido_id,
+                  f"Cambio pedido al boceto: {pc.instrucciones.strip()}", u["nombre"])
+
+
+@app.post("/api/pedidos/{pedido_id}/lineas/{linea_id}/modelo3d")
+def modelo3d(pedido_id: int, linea_id: int, u: dict = Depends(socio)):
+    _, l = _linea_personalizada(pedido_id, linea_id)
+    return _meshy(lambda: meshy.crear_modelo(pedido_id, linea_id), pedido_id,
+                  f"Boceto aprobado: Meshy crea el modelo 3D de {l['producto']}", u["nombre"])
+
+
+@app.get("/api/modelos/{mid}/{cual}")
+def archivo_modelo(mid: int, cual: Literal["archivo", "miniatura"], descargar: bool = False, _: dict = Depends(socio)):
+    m = meshy.obtener(mid)
+    nombre = (m or {}).get(cual)
+    if not nombre or not (meshy.CARPETA / nombre).exists():
+        raise HTTPException(404, "Archivo no disponible")
+    return FileResponse(meshy.CARPETA / nombre, filename=nombre if descargar else None)
+
+
+@app.get("/api/meshy/saldo")
+def saldo_meshy(_: dict = Depends(socio)):
+    if not meshy.configurado():
+        return {"configurado": False}
+    try:
+        return {"configurado": True, **meshy.saldo()}
+    except Exception as e:
+        raise HTTPException(502, f"No se pudo consultar Meshy: {e}")
+
+
 # --- Seguimiento público --------------------------------------------------
 PASOS_CLIENTE = ["Pedido recibido", "Diseñando tu figura", "Imprimiendo", "Pintando", "Preparando el envío", "Enviado"]
 
@@ -263,7 +372,9 @@ def vista_cliente(p: dict, hoy: date | None = None) -> dict:
     hoy = hoy or date.today()
     a = db.ajustes()
     pasos = PASOS_CLIENTE if p["personalizado"] else [x for x in PASOS_CLIENTE if x != "Diseñando tu figura"]
-    actual = PASOS_CLIENTE[p["fase"] + 1]
+    actual = fases.PASO_CLIENTE[p["fase"]]
+    if p["fase"] == POR_IMPRIMIR and p["personalizado"]:
+        actual = "Diseñando tu figura"        # modelo aprobado, esperando turno de impresión
     i = pasos.index(actual)
     est = fechas.estimacion(p["fase"], date.fromisoformat(p["envio_desde"]), date.fromisoformat(p["envio_hasta"]),
                             date.fromisoformat(p["enviado_el"]) if p["enviado_el"] else None,
@@ -275,11 +386,11 @@ def vista_cliente(p: dict, hoy: date | None = None) -> dict:
                       for l in p["lineas"]],
         "pasos": [{"nombre": n, "estado": "hecho" if k < i else "actual" if k == i else "pendiente"}
                   for k, n in enumerate(pasos)],
-        "enviado": p["fase"] == 4,
+        "enviado": p["fase"] == ENVIADO,
         "envio": {"desde": est["envio_desde"].isoformat(), "hasta": est["envio_hasta"].isoformat()},
         "llegada": {"desde": est["llegada_desde"].isoformat(), "hasta": est["llegada_hasta"].isoformat()},
-        "transportista": a["transportista"] if p["fase"] == 4 else "",
-        "seguimiento": p["seguimiento"] if p["fase"] == 4 else "",
+        "transportista": a["transportista"] if p["fase"] == ENVIADO else "",
+        "seguimiento": p["seguimiento"] if p["fase"] == ENVIADO else "",
     }
 
 

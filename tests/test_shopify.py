@@ -123,13 +123,13 @@ def test_flujo_completo_de_estados(cliente, monkeypatch):
     entrar(cliente)
     cliente.patch("/api/pedidos/1095", json={"nota": "algo"})          # revisando el modelo: nada
     assert s.nombres == []
-    cliente.patch("/api/pedidos/1095", json={"fase": 1})               # imprimiendo -> En curso
-    cliente.patch("/api/pedidos/1095", json={"fase": 2})               # pintando -> sigue En curso
+    cliente.patch("/api/pedidos/1095", json={"fase": 2})               # imprimiendo -> En curso
+    cliente.patch("/api/pedidos/1095", json={"fase": 3})               # pintando -> sigue En curso
     assert s.nombres == ["en_curso", "en_curso"]
-    p = cliente.patch("/api/pedidos/1095", json={"fase": 3}).json()    # por enviar -> Preparado, sin avisar
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 4}).json()    # por enviar -> Preparado, sin avisar
     assert s.llamadas[-1][0] == "preparado" and s.llamadas[-1][2] == {"avisar": False}
     assert p["shopify_enviado"] and p["shopify_seguimiento"] == ""
-    p = cliente.patch("/api/pedidos/1095", json={"fase": 4, "seguimiento": "PQ123"}).json()   # enviado
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 5, "seguimiento": "PQ123"}).json()   # enviado
     assert s.llamadas[-1][0] == "seguimiento" and s.llamadas[-1][1][1] == "PQ123"
     assert p["shopify_seguimiento"] == "PQ123" and p["aviso"] == ""
     # repetir no vuelve a avisar al cliente
@@ -141,7 +141,7 @@ def test_enviar_directamente_prepara_y_avisa(cliente, monkeypatch):
     s = ShopifyFalso(monkeypatch)
     enviar(cliente, PEDIDO)
     entrar(cliente)
-    p = cliente.patch("/api/pedidos/1095", json={"fase": 4, "seguimiento": "PQ9"}).json()
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 5, "seguimiento": "PQ9"}).json()
     assert s.llamadas[-1][0] == "preparado" and s.llamadas[-1][2] == {"avisar": True}
     assert p["shopify_seguimiento"] == "PQ9"
 
@@ -150,7 +150,7 @@ def test_volver_a_revisar_modelo_no_toca_shopify(cliente, monkeypatch):
     s = ShopifyFalso(monkeypatch)
     enviar(cliente, PEDIDO)
     entrar(cliente)
-    cliente.patch("/api/pedidos/1095", json={"fase": 1})
+    cliente.patch("/api/pedidos/1095", json={"fase": 2})
     cliente.patch("/api/pedidos/1095", json={"fase": 0})
     assert s.nombres == ["en_curso"]
 
@@ -159,8 +159,8 @@ def test_si_shopify_falla_se_guarda_y_se_puede_reintentar(cliente, monkeypatch):
     s = ShopifyFalso(monkeypatch, falla=True)
     enviar(cliente, PEDIDO)
     entrar(cliente)
-    p = cliente.patch("/api/pedidos/1095", json={"fase": 3}).json()
-    assert p["fase"] == 3 and not p["shopify_enviado"] and "caído" in p["aviso"]
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 4}).json()
+    assert p["fase"] == 4 and not p["shopify_enviado"] and "caído" in p["aviso"]
     s.falla = False
     p = cliente.post("/api/pedidos/1095/shopify-sincronizar").json()
     assert p["shopify_enviado"] is True

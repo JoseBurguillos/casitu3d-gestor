@@ -50,8 +50,8 @@ def test_bloqueo_tras_varios_fallos(cliente):
 def test_mover_fase_aprueba_modelo_y_anota(cliente):
     nuevo_pedido()
     entrar(cliente)
-    p = cliente.patch("/api/pedidos/1047", json={"fase": 1}).json()
-    assert p["fase"] == 1 and p["modelo"] == "aprobado"
+    p = cliente.patch("/api/pedidos/1047", json={"fase": 2}).json()
+    assert p["fase"] == 2 and p["modelo"] == "aprobado"
     textos = [a["texto"] for a in p["actividad"]]
     assert "Pasó a Imprimiendo" in textos and "Modelo aprobado" in textos
     assert p["actividad"][0]["usuario"] == "Socio"
@@ -60,12 +60,12 @@ def test_mover_fase_aprueba_modelo_y_anota(cliente):
 def test_enviar_y_ocultar(cliente):
     nuevo_pedido()
     entrar(cliente)
-    p = cliente.patch("/api/pedidos/1047", json={"fase": 4}).json()
+    p = cliente.patch("/api/pedidos/1047", json={"fase": 5}).json()
     assert p["enviado_el"] == date.today().isoformat()
     p = cliente.patch("/api/pedidos/1047", json={"oculto": True}).json()
     assert p["oculto"] is True
     # si vuelve a producción, deja de estar oculto
-    p = cliente.patch("/api/pedidos/1047", json={"fase": 2}).json()
+    p = cliente.patch("/api/pedidos/1047", json={"fase": 3}).json()
     assert p["oculto"] is False and p["enviado_el"] is None
 
 
@@ -96,7 +96,7 @@ def test_seguimiento_acepta_almohadilla_y_da_404(cliente):
 
 
 def test_pasos_cliente(cliente):
-    nuevo_pedido(fase=2)
+    nuevo_pedido(fase=3)
     v = vista_cliente(db.obtener_pedido(1047), hoy=date(2026, 12, 2))
     estados = {s["nombre"]: s["estado"] for s in v["pasos"]}
     assert estados["Diseñando tu figura"] == "hecho" and estados["Pintando"] == "actual"
@@ -161,3 +161,41 @@ def test_pedido_mixto_marca_que_producto_es_personalizado(cliente):
     entrar(cliente)
     lineas = cliente.get("/api/pedidos").json()[0]["lineas"]
     assert [l["personalizada"] for l in lineas] == [True, False]
+
+
+# --- Fase "Por imprimir" -------------------------------------------------------
+def test_catalogo_entra_en_por_imprimir_y_no_toca_shopify(cliente, monkeypatch):
+    from app import fases, shopify
+    llamadas = []
+    monkeypatch.setattr(shopify, "configurado", lambda: True)
+    monkeypatch.setattr(shopify, "reportar_fase", lambda *a: llamadas.append(a))
+    pedido, lineas = shopify.construir_pedido(numero=5000, shopify_id="gid://shopify/Order/5000", creado=date(2026, 12, 1),
+                                              nombre="Ana", apellidos="", email="", ciudad="", total=25,
+                                              lineas=[{"producto": "Clarent", "variante": "Sin caja", "atributos": {}}])
+    assert pedido["fase"] == fases.POR_IMPRIMIR
+    db.crear_pedido(pedido, lineas)
+    entrar(cliente)
+    v = cliente.get("/api/seguimiento/5000").json()
+    assert [s["nombre"] for s in v["pasos"] if s["estado"] == "actual"] == ["Pedido recibido"]
+    cliente.patch("/api/pedidos/5000", json={"fase": fases.IMPRIMIENDO})
+    assert len(llamadas) == 1                  # solo al empezar a imprimir pasa a "En curso"
+
+
+def test_migracion_de_fases_antiguas(tmp_path, monkeypatch):
+    import sqlite3
+    from app import config
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "vieja.db")
+    con = sqlite3.connect(config.DB_PATH)
+    con.executescript(db.ESQUEMA)
+    for i, (pers, fase, acts) in enumerate([(0, 1, 1), (0, 1, 3), (1, 0, 1), (1, 4, 2)]):
+        con.execute("INSERT INTO pedidos (id, nombre, creado, personalizado, fase, envio_desde, envio_hasta) "
+                    "VALUES (?, 'x', '2026-11-20', ?, ?, '2026-12-04', '2026-12-11')", (i, pers, fase))
+        for _ in range(acts):
+            con.execute("INSERT INTO actividad (pedido_id, texto, momento) VALUES (?, 't', 'm')", (i,))
+    con.commit(); con.close()
+    db.iniciar()
+    fases_nuevas = [p["fase"] for p in sorted(db.listar_pedidos(), key=lambda p: p["id"])]
+    # catálogo sin tocar -> Por imprimir; catálogo movido a mano -> sigue Imprimiendo; revisar igual; enviado 4->5
+    assert fases_nuevas == [1, 2, 0, 5]
+    db.iniciar()                                  # no se vuelve a aplicar
+    assert [p["fase"] for p in sorted(db.listar_pedidos(), key=lambda p: p["id"])] == [1, 2, 0, 5]
