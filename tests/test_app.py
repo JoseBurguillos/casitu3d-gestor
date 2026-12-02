@@ -116,3 +116,29 @@ def test_usuario_del_taller_por_variables(monkeypatch):
     monkeypatch.setattr(config, "PANEL_CLAVE_HASH", auth.cifrar("clave-del-taller-1"))
     with TestClient(app) as c:
         assert c.post("/api/login", json={"usuario": "taller", "clave": "clave-del-taller-1"}).status_code == 200
+
+
+# --- Caja hecha ---------------------------------------------------------------
+def test_caja_solo_en_productos_con_caja(cliente):
+    db.crear_pedido({"id": 3000, "nombre": "Leo", "creado": date(2026, 12, 1), "personalizado": 0, "fase": 1,
+                     "envio_desde": date(2026, 12, 15), "envio_hasta": date(2026, 12, 22), "total": 60},
+                    [{"producto": "Quevedo – El Baifo", "variante": "Con caja", "precio": 34.99},
+                     {"producto": "Clarent", "variante": "Sin caja", "precio": 25},
+                     {"producto": "Pack", "variante": "", "precio": 10, "atributos": {"Caja incluida": "Sí (+€9,99)"}}])
+    entrar(cliente)
+    lineas = cliente.get("/api/pedidos").json()[0]["lineas"]
+    assert [l["lleva_caja"] for l in lineas] == [True, False, True]
+    con_caja, sin_caja = lineas[0]["id"], lineas[1]["id"]
+
+    p = cliente.put(f"/api/pedidos/3000/lineas/{con_caja}/caja", json={"hecha": True}).json()
+    assert p["lineas"][0]["caja_hecha"] is True
+    assert p["actividad"][0]["texto"] == "Caja hecha: Quevedo – El Baifo"
+    assert cliente.put(f"/api/pedidos/3000/lineas/{sin_caja}/caja", json={"hecha": True}).status_code == 400
+
+
+def test_caja_no_sale_en_el_seguimiento(cliente):
+    db.crear_pedido({"id": 3001, "nombre": "Leo", "creado": date(2026, 12, 1), "personalizado": 0, "fase": 1,
+                     "envio_desde": date(2026, 12, 15), "envio_hasta": date(2026, 12, 22), "total": 35},
+                    [{"producto": "Clarent", "variante": "Con caja", "precio": 34.99}])
+    datos = cliente.get("/api/seguimiento/3001").json()
+    assert "caja_hecha" not in str(datos) and datos["productos"][0]["variante"] == "Con caja"

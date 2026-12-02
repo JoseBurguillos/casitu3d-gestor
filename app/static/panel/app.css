@@ -159,3 +159,8 @@ a.linkbtn{text-decoration:none}
 .fotos a:hover img{border-color:var(--accent)}
 .instr{margin:0;padding:10px 12px;background:var(--soon-bg);border-radius:8px;font-size:13px;color:#7A3E00;white-space:pre-line}
 .two{align-items:start}
+.caja{display:inline-flex;align-items:center;gap:8px;align-self:flex-start;font-size:13px;font-weight:600;padding:7px 12px;border-radius:8px;background:var(--soon-bg);color:#7A3E00;cursor:pointer}
+.caja input{width:16px;height:16px;accent-color:var(--ok);cursor:pointer}
+.caja.ok{background:var(--ok-bg);color:var(--ok)}
+.tag-caja{color:#7A3E00;background:var(--soon-bg);margin-left:4px}
+.tag-caja-ok{color:var(--ok);background:var(--ok-bg);margin-left:4px}

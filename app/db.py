@@ -70,7 +70,16 @@ def conectar():
 MIGRACIONES = [("lineas", "atributos", "TEXT DEFAULT '{}'"),
                ("pedidos", "shopify_enviado", "INTEGER NOT NULL DEFAULT 0"),    # ya "Preparado" en Shopify
                ("pedidos", "shopify_fulfillment", "TEXT DEFAULT ''"),           # id de esa preparación
-               ("pedidos", "shopify_seguimiento", "TEXT DEFAULT ''")]           # nº de seguimiento ya avisado
+               ("pedidos", "shopify_seguimiento", "TEXT DEFAULT ''"),           # nº de seguimiento ya avisado
+               ("lineas", "caja_hecha", "INTEGER NOT NULL DEFAULT 0")]          # la caja de ese producto ya está hecha
+
+
+def lleva_caja(variante: str, atributos: dict) -> bool:
+    """El producto lleva caja si la variante es 'Con caja…' o el cliente marcó 'Caja incluida: Sí'."""
+    if "con caja" in (variante or "").lower():
+        return True
+    incluida = str(atributos.get("Caja incluida", "")).strip().lower()
+    return incluida.startswith(("sí", "si"))
 
 
 def iniciar():
@@ -103,9 +112,13 @@ def _pedido(con, fila) -> dict:
     p["personalizado"] = bool(p["personalizado"])
     p["oculto"] = bool(p["oculto"])
     p["shopify_enviado"] = bool(p.get("shopify_enviado"))
-    p["lineas"] = [{**dict(r), "atributos": json.loads(r["atributos"] or "{}")} for r in con.execute(
-        "SELECT producto, variante, cantidad, precio, atributos FROM lineas WHERE pedido_id = ? ORDER BY id",
-        (p["id"],))]
+    p["lineas"] = []
+    for r in con.execute("SELECT id, producto, variante, cantidad, precio, atributos, caja_hecha "
+                         "FROM lineas WHERE pedido_id = ? ORDER BY id", (p["id"],)):
+        at = json.loads(r["atributos"] or "{}")
+        caja = lleva_caja(r["variante"], at)
+        p["lineas"].append({**dict(r), "atributos": at, "lleva_caja": caja,
+                            "caja_hecha": caja and bool(r["caja_hecha"])})
     p["actividad"] = [dict(r) for r in con.execute(
         "SELECT texto, usuario, momento FROM actividad WHERE pedido_id = ? ORDER BY id DESC LIMIT 20", (p["id"],))]
     return p
@@ -133,6 +146,17 @@ def actualizar_pedido(pedido_id: int, cambios: dict):
     sets = ", ".join(f"{k} = ?" for k in cambios)
     with conectar() as con:
         con.execute(f"UPDATE pedidos SET {sets} WHERE id = ?", (*cambios.values(), pedido_id))
+
+
+def marcar_caja(pedido_id: int, linea_id: int, hecha: bool) -> str | None:
+    """Marca o desmarca la caja de un producto. Devuelve el nombre del producto, o None si no lleva caja."""
+    with conectar() as con:
+        r = con.execute("SELECT producto, variante, atributos FROM lineas WHERE id = ? AND pedido_id = ?",
+                        (linea_id, pedido_id)).fetchone()
+        if not r or not lleva_caja(r["variante"], json.loads(r["atributos"] or "{}")):
+            return None
+        con.execute("UPDATE lineas SET caja_hecha = ? WHERE id = ?", (int(hecha), linea_id))
+        return r["producto"]
 
 
 def anotar(pedido_id: int, texto: str, usuario: str = ""):

@@ -169,6 +169,19 @@ def sincronizar_shopify(pedido_id: int) -> str:
     return ""
 
 
+class Caja(BaseModel):
+    hecha: bool
+
+
+@app.put("/api/pedidos/{pedido_id}/lineas/{linea_id}/caja")
+def marcar_caja(pedido_id: int, linea_id: int, caja: Caja, u: dict = Depends(socio)):
+    producto = db.marcar_caja(pedido_id, linea_id, caja.hecha)
+    if producto is None:
+        raise HTTPException(400, "Ese producto no lleva caja")
+    db.anotar(pedido_id, f"Caja {'hecha' if caja.hecha else 'pendiente'}: {producto}", u["nombre"])
+    return db.obtener_pedido(pedido_id)
+
+
 @app.post("/api/pedidos/{pedido_id}/shopify-sincronizar")
 def reintentar_shopify(pedido_id: int, _: dict = Depends(socio)):
     p = db.obtener_pedido(pedido_id)

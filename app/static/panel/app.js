@@ -30,6 +30,7 @@ function normalizar(p){
     cliente: `${p.nombre} ${p.apellidos || ''}`.trim(),
     producto: lineas.length ? lineas[0].producto + (lineas.length > 1 ? ` y ${lineas.length-1} más` : '') : 'Sin productos',
     custom: p.personalizado,
+    cajas: {total: lineas.filter(l => l.lleva_caja).length, hechas: lineas.filter(l => l.caja_hecha).length},
     limite: p.envio_hasta,
     precio: p.total,
     log: (p.actividad || []).map(a => ({t: a.texto + (a.usuario && a.usuario !== 'Sistema' ? ` (${a.usuario})` : ''), d: cuando(a.momento)}))
@@ -188,7 +189,7 @@ function ficha(p){
     <div class="two">
       <section class="panel pad">
         <h4>Productos</h4>
-        ${p.lineas.map(linea).join('')}
+        ${p.lineas.map(l => linea(l, p.id)).join('')}
         <h4 style="margin-top:8px">Nota interna</h4>
         <textarea class="nota" id="nota" rows="3" placeholder="Algo que deba saber tu socio…">${esc(p.nota)}</textarea>
         ${ac && ['next','ocultar','mostrar'].includes(ac.tipo) ? `<button class="btn btn-dark" id="siguiente" style="align-self:flex-start">${ac.txt}</button>` : ''}
@@ -218,16 +219,25 @@ function ficha(p){
 
 // Una línea del pedido con lo que rellenó el cliente: fotos, instrucciones, color de la base…
 const esUrl = v => /^https?:\/\//.test(String(v));
-function linea(l){
+function linea(l, pid){
   const at = Object.entries(l.atributos || {});
   const fotos = at.filter(([,v]) => esUrl(v)), otros = at.filter(([,v]) => !esUrl(v));
   const instr = otros.find(([k]) => /instrucc/i.test(k));
   return `<div class="linea">
     <div class="item"><div>${l.cantidad > 1 ? l.cantidad+' × ' : ''}${esc(l.producto)}<small>${esc(l.variante || 'Sin variante')}</small></div><div>${euros(l.precio)}</div></div>
     ${fotos.length ? `<div class="fotos">${fotos.map(([k,v]) => `<a href="${esc(v)}" target="_blank" rel="noopener" title="${esc(k)}"><img src="${esc(v)}" alt="${esc(k)}" loading="lazy"><span>${esc(k)}</span></a>`).join('')}</div>` : ''}
+    ${l.lleva_caja ? `<label class="caja ${l.caja_hecha ? 'ok' : ''}"><input type="checkbox" ${l.caja_hecha ? 'checked' : ''} onchange="marcarCaja(${pid}, ${l.id}, this.checked)"> Caja hecha</label>` : ''}
     ${instr ? `<p class="instr">${esc(instr[1])}</p>` : ''}
     ${otros.filter(x => x !== instr).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
   </div>`;
+}
+
+async function marcarCaja(pid, lineaId, hecha){
+  try {
+    const p = normalizar(await api(`/api/pedidos/${pid}/lineas/${lineaId}/caja`, {method:'PUT', body: JSON.stringify({hecha})}));
+    pedidos = pedidos.map(x => x.id === p.id ? p : x); ficha(p); window.renderPagina?.();
+    toast(hecha ? 'Caja marcada como hecha' : 'Caja marcada como pendiente');
+  } catch (e) { toast(e.message); }
 }
 
 // --- Figura 3D en CSS (decoración de la pantalla de acceso) ---------------
