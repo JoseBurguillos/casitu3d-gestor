@@ -277,16 +277,16 @@ function bloqueMeshy(p, l, ms){
     </div>
     ${enCurso.map(m => `<div class="progreso"><span>${estadoTxt(m)}${m.instrucciones ? `: «${esc(m.instrucciones)}»` : ''}…</span><b>${m.progreso || 0}%</b><i style="width:${m.progreso || 3}%"></i></div>`).join('')}
     ${fallo && !enCurso.length ? `<p class="error">Meshy no pudo terminar el último paso: ${esc(fallo.error)}</p>` : ''}
-    ${!ms.length || ms.every(m => m.estado === 'FAILED') ? `<button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')" ${foto ? '' : 'disabled'}>Generar boceto (6 créditos)</button>` : ''}
+    ${!ms.length || ms.every(m => m.estado === 'FAILED') ? `<button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')" ${foto ? '' : 'disabled'}>Generar boceto (3 créditos)</button>` : ''}
     ${actual && !enCurso.length ? `
       <div class="chat">
         <textarea id="cambio-${l.id}" rows="2" placeholder="Pide un cambio al boceto, por ejemplo: pelo más corto, camiseta negra, quitar las gafas…"></textarea>
-        <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'cambio')">Pedir cambio (6 créditos)</button>
+        <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'cambio')">Pedir cambio (3 créditos)</button>
       </div>
       <div class="btns">
         <button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'modelo3d')">${modelo ? 'Volver a crear el 3D' : 'Boceto bien: crear modelo 3D'} (30 créditos)</button>
         ${modelo ? `<a class="btn" href="${img(modelo)}?descargar=1">Descargar GLB (con color)</a>` : ''}
-        <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')">Boceto nuevo desde las fotos (6 créditos)</button>
+        <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')">Boceto nuevo desde las fotos (3 créditos)</button>
         ${modelo && modelo.mf3 ? `<a class="btn" href="/api/modelos/${modelo.id}/mf3?descargar=1">Descargar 3MF</a>` : ''}
         ${modelo && modelo.extra ? `<a class="btn" href="/api/modelos/${modelo.id}/extra?descargar=1">Descargar STL (sin color)</a>` : ''}
       </div>` : ''}

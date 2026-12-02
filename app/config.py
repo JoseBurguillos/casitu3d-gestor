@@ -50,7 +50,7 @@ ZONA_HORARIA = "Europe/Madrid"
 # Meshy (boceto estilo Funko y modelo 3D)
 MESHY_API_KEY = os.environ.get("MESHY_API_KEY", "")
 
-MESHY_MODELO_IMAGEN = os.environ.get("MESHY_MODELO_IMAGEN", "nano-banana-2")   # boceto y cambios: nano-banana (3) o nano-banana-2 (6)
+MESHY_MODELO_IMAGEN = os.environ.get("MESHY_MODELO_IMAGEN", "nano-banana")   # boceto y cambios: nano-banana (3) o nano-banana-2 (6)
 MESHY_MODELO_3D = os.environ.get("MESHY_MODELO_3D", "latest")                  # 3D con color: latest (30) o meshy-6-lite (15)
 MESHY_AUTO = os.environ.get("MESHY_AUTO", "1") == "1"   # generar el boceto solo al entrar un pedido nuevo
 

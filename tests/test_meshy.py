@@ -65,7 +65,7 @@ def test_flujo_boceto_cambio_y_modelo(cliente, monkeypatch):
     # 1. Boceto: fotos del cliente + nuestra figura de estilo + instrucciones + prompt
     r = cliente.post(f"/api/pedidos/7000/lineas/{personal}/boceto").json()
     ruta, cuerpo = m.creadas[0]
-    assert ruta == "/v1/image-to-image" and cuerpo["ai_model"] == "nano-banana-2"
+    assert ruta == "/v1/image-to-image" and cuerpo["ai_model"] == "nano-banana"
     assert cuerpo["reference_image_urls"][0] == FOTO
     assert cuerpo["reference_image_urls"][-1].startswith("data:image/png;base64,")      # estilo de la casa
     assert "LAST reference image" in cuerpo["prompt"] and "Chaqueta negra" in cuerpo["prompt"]

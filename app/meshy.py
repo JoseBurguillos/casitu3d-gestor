@@ -2,8 +2,8 @@
 
 Flujo por cada figura personalizada:
   1. boceto   -> Image to Image con: fotos del cliente + una figura nuestra como referencia de estilo
-                 + instrucciones del cliente + prompt con nuestro estilo           (≈6 créditos)
-  2. cambios  -> Image to Image sobre el último boceto con lo que pidáis en el chat  (≈6 créditos)
+                 + instrucciones del cliente + prompt con nuestro estilo           (≈3 créditos)
+  2. cambios  -> Image to Image sobre el último boceto con lo que pidáis en el chat  (≈3 créditos)
   3. modelo   -> Image to 3D desde el boceto aprobado: GLB, STL y 3MF                (30 créditos)
 
 Los enlaces de Meshy caducan a los 3 días, así que cada resultado se descarga a DATOS/modelos.
@@ -22,7 +22,7 @@ log = logging.getLogger("casitu3d.meshy")
 BASE = "https://api.meshy.ai/openapi"
 CARPETA = config.DATOS / "modelos"
 ESTILO = Path(__file__).resolve().parent / "estilo"      # figuras nuestras usadas como referencia
-CREDITOS = {"boceto": 6, "edicion": 6, "modelo": 30}   # orientativo: al terminar se guarda lo que cobra Meshy
+CREDITOS = {"boceto": 3, "edicion": 3, "modelo": 30}   # orientativo: al terminar se guarda lo que cobra Meshy
 MODELOS_IMAGEN = ("nano-banana", "nano-banana-2-lite", "nano-banana-2", "nano-banana-2-1", "gpt-image-2")
 MODELOS_3D = ("latest", "meshy-7.1", "meshy-6", "meshy-6-lite")
 PENDIENTES = ("PENDING", "IN_PROGRESS")
