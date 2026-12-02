@@ -1,14 +1,23 @@
-"""Cálculo de fechas de envío y llegada en días laborables (lunes a viernes).
+"""Cálculo de fechas de envío y llegada en días laborables (lunes a viernes, sin festivos).
 
-Todavía no tiene en cuenta festivos; se podrán añadir como una lista de fechas a saltar.
+La fecha límite de los pedidos de Shopify es la suya ("Preparar antes de"); este cálculo
+solo se usa cuando Shopify no la da y para estimar la llegada.
 """
 from datetime import date, timedelta
 
 from .fases import ENVIADO, POR_ENVIAR
 
+# Festivos nacionales. El 7 de diciembre de 2026 también lo salta Shopify (el 6 cae en domingo).
+FESTIVOS = {date.fromisoformat(f) for f in (
+    "2026-01-01", "2026-01-06", "2026-04-03", "2026-05-01", "2026-08-15", "2026-10-12",
+    "2026-12-07", "2026-12-08", "2026-12-25",
+    "2027-01-01", "2027-01-06", "2027-03-26", "2027-10-12", "2027-11-01", "2027-12-06",
+    "2027-12-08",
+)}
+
 
 def es_laborable(d: date) -> bool:
-    return d.weekday() < 5
+    return d.weekday() < 5 and d not in FESTIVOS
 
 
 def sumar_laborables(d: date, n: int) -> date:

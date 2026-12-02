@@ -103,7 +103,10 @@ document.getElementById('traer').onclick = async e => {
   try {
     const r = await api('/api/shopify/importar', {method:'POST'});
     await cargar(); renderPagina();
-    toast(r.nuevos ? `${r.nuevos} ${r.nuevos===1?'pedido nuevo':'pedidos nuevos'} de Shopify` : 'Todo al día: no hay pedidos nuevos en Shopify');
+    const partes = [];
+    if (r.nuevos) partes.push(`${r.nuevos} ${r.nuevos===1?'pedido nuevo':'pedidos nuevos'} de Shopify`);
+    if (r.fechas) partes.push(`${r.fechas} ${r.fechas===1?'fecha corregida':'fechas corregidas'} como en Shopify`);
+    toast(partes.length ? partes.join(' · ') : 'Todo al día con Shopify');
   } catch (ex) { toast(ex.message); }
   b.disabled = false; b.textContent = 'Traer pedidos de Shopify';
 };

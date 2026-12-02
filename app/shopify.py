@@ -78,8 +78,34 @@ def _fecha_local(marca: str) -> date:
 es_personalizada = db.es_personalizada
 
 
+def _preparar_antes(nodos: list[dict] | None) -> date | None:
+    """La fecha "Preparar antes de" que enseña Shopify (la más temprana si hay varias)."""
+    dias = [_fecha_local(n["fulfillBy"]) for n in nodos or [] if n.get("fulfillBy")]
+    return min(dias) if dias else None
+
+
+def aplicar_fecha_shopify(pedido: dict, preparar_antes: date | None):
+    """La fecha límite es la de Shopify; la primera fecha nunca puede quedar después de ella."""
+    if preparar_antes:
+        pedido["envio_hasta"] = preparar_antes
+        pedido["envio_desde"] = min(pedido["envio_desde"], preparar_antes)
+
+
+def consultar_preparar_antes(shopify_id: str) -> date | None:
+    """Pregunta a Shopify la fecha "Preparar antes de". None si no se puede saber."""
+    if not configurado() or not shopify_id:
+        return None
+    try:
+        d = graphql("""query($id: ID!) { order(id: $id) { fulfillmentOrders(first: 10) { nodes { fulfillBy } } } }""",
+                    {"id": shopify_id})
+        return _preparar_antes((d.get("order") or {}).get("fulfillmentOrders", {}).get("nodes"))
+    except Exception:
+        return None
+
+
 def construir_pedido(*, numero: int, shopify_id: str, creado: date, nombre: str, apellidos: str,
-                     email: str, ciudad: str, total: float, lineas: list[dict]) -> tuple[dict, list[dict]]:
+                     email: str, ciudad: str, total: float, lineas: list[dict],
+                     preparar_antes: date | None = None) -> tuple[dict, list[dict]]:
     # Las líneas sin producto (propinas, ajustes) no se fabrican.
     lineas = [l for l in lineas if l.pop("es_producto", True)]
     personalizado = any(es_personalizada(l["producto"], l["atributos"]) for l in lineas)
@@ -91,6 +117,7 @@ def construir_pedido(*, numero: int, shopify_id: str, creado: date, nombre: str,
         "fase": fases.REVISAR if personalizado else fases.POR_IMPRIMIR, "modelo": "revisar" if personalizado else None,
         "envio_desde": desde, "envio_hasta": hasta, "total": total, "nota": "",
     }
+    aplicar_fecha_shopify(pedido, preparar_antes)
     return pedido, lineas
 
 
@@ -130,7 +157,8 @@ def desde_graphql(o: dict) -> tuple[dict, list[dict]]:
         nombre=dir_.get("firstName") or cli.get("firstName") or "",
         apellidos=dir_.get("lastName") or cli.get("lastName") or "",
         email=o.get("email") or "", ciudad=dir_.get("city") or "",
-        total=float(o["totalPriceSet"]["shopMoney"]["amount"]), lineas=lineas)
+        total=float(o["totalPriceSet"]["shopMoney"]["amount"]), lineas=lineas,
+        preparar_antes=_preparar_antes((o.get("fulfillmentOrders") or {}).get("nodes")))
 
 
 def guardar(pedido: dict, lineas: list[dict], origen: str) -> bool:
@@ -164,13 +192,18 @@ query($cursor: String) {
         requiresShipping
         customAttributes { key value }
       } }
+      fulfillmentOrders(first: 10) { nodes { fulfillBy } }
     }
   }
 }"""
 
 
-def importar_abiertos() -> tuple[int, int]:
-    nuevos = vistos = 0
+def importar_abiertos() -> tuple[int, int, int]:
+    """Trae los pedidos abiertos nuevos y pone a los ya guardados la fecha límite de Shopify.
+
+    Devuelve (nuevos, abiertos vistos, fechas actualizadas).
+    """
+    nuevos = vistos = actualizados = 0
     cursor = None
     while True:
         datos = graphql(CONSULTA_PEDIDOS, {"cursor": cursor})["orders"]
@@ -178,10 +211,15 @@ def importar_abiertos() -> tuple[int, int]:
             if o.get("cancelledAt"):
                 continue
             vistos += 1
-            if guardar(*desde_graphql(o), origen="Importado desde Shopify"):
+            pedido, lineas = desde_graphql(o)
+            if guardar(pedido, lineas, origen="Importado desde Shopify"):
                 nuevos += 1
+            elif _preparar_antes((o.get("fulfillmentOrders") or {}).get("nodes")) and \
+                    db.cambiar_fechas(pedido["id"], pedido["envio_desde"], pedido["envio_hasta"]):
+                db.anotar(pedido["id"], f"Fecha límite puesta como en Shopify: {pedido['envio_hasta']:%d/%m}", "Shopify")
+                actualizados += 1
         if not datos["pageInfo"]["hasNextPage"]:
-            return nuevos, vistos
+            return nuevos, vistos, actualizados
         cursor = datos["pageInfo"]["endCursor"]
 
 
@@ -256,8 +294,9 @@ def main():
     db.iniciar()
     orden = sys.argv[1] if len(sys.argv) > 1 else ""
     if orden == "importar":
-        nuevos, vistos = importar_abiertos()
-        print(f"Pedidos abiertos en Shopify: {vistos}. Nuevos guardados: {nuevos}.")
+        nuevos, vistos, actualizados = importar_abiertos()
+        print(f"Pedidos abiertos en Shopify: {vistos}. Nuevos guardados: {nuevos}. "
+              f"Fechas actualizadas: {actualizados}.")
     elif orden == "webhooks" and len(sys.argv) > 2:
         print("\n".join(registrar_webhooks(sys.argv[2])))
     else:

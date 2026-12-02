@@ -30,6 +30,13 @@ async def arranque(_app):
     # Usuario del taller definido en variables de Railway (PANEL_USUARIO y PANEL_CLAVE_HASH).
     if config.PANEL_USUARIO and config.PANEL_CLAVE_HASH:
         db.crear_usuario(config.PANEL_USUARIO, config.PANEL_NOMBRE, config.PANEL_CLAVE_HASH)
+    # Al arrancar, trae lo que falte de Shopify y pone a cada pedido su "Preparar antes de".
+    if shopify.configurado():
+        try:
+            nuevos, _, actualizados = shopify.importar_abiertos()
+            log.info("Shopify al arrancar: %s pedidos nuevos, %s fechas actualizadas", nuevos, actualizados)
+        except Exception:
+            log.exception("No se pudo sincronizar con Shopify al arrancar")
     yield
 
 
@@ -230,6 +237,7 @@ async def webhook_shopify(request: Request, tareas: BackgroundTasks):
     try:
         if tema == "orders/create" and not o.get("cancelled_at"):
             pedido, lineas = shopify.desde_webhook(o)
+            shopify.aplicar_fecha_shopify(pedido, shopify.consultar_preparar_antes(pedido["shopify_id"]))
             if shopify.guardar(pedido, lineas, origen="Pedido recibido de Shopify") and pedido["personalizado"]:
                 tareas.add_task(bocetos_automaticos, pedido["id"])
         elif tema == "orders/cancelled":
@@ -250,11 +258,11 @@ def importar_shopify(_: dict = Depends(socio)):
     if not shopify.configurado():
         raise HTTPException(400, "Shopify todavía no está conectado")
     try:
-        nuevos, vistos = shopify.importar_abiertos()
+        nuevos, vistos, actualizados = shopify.importar_abiertos()
     except Exception as e:
         log.exception("Fallo al importar de Shopify")
         raise HTTPException(502, f"No se pudo hablar con Shopify: {e}")
-    return {"nuevos": nuevos, "abiertos": vistos}
+    return {"nuevos": nuevos, "abiertos": vistos, "fechas": actualizados}
 
 
 # --- Meshy: boceto, cambios y modelo 3D ---------------------------------------

@@ -16,14 +16,19 @@ def nuevo_pedido(id_=1047, personalizado=True, fase=0):
 
 # --- Fechas -----------------------------------------------------------------
 def test_laborables_saltan_fin_de_semana():
-    viernes = date(2026, 12, 4)
-    assert fechas.sumar_laborables(viernes, 1) == date(2026, 12, 7)   # lunes
-    assert fechas.sumar_laborables(viernes, 5) == date(2026, 12, 11)
+    viernes = date(2026, 11, 27)
+    assert fechas.sumar_laborables(viernes, 1) == date(2026, 11, 30)  # lunes
+    assert fechas.sumar_laborables(viernes, 5) == date(2026, 12, 4)
+
+
+def test_laborables_saltan_festivos():
+    # Tras el viernes 4 de diciembre, el lunes 7 y el martes 8 son festivos: el siguiente es el miércoles 9.
+    assert fechas.sumar_laborables(date(2026, 12, 4), 1) == date(2026, 12, 9)
 
 
 def test_plazo_10_a_15_laborables():
     desde, hasta = fechas.rango_envio(date(2026, 12, 1), 10, 15)       # martes
-    assert desde == date(2026, 12, 15) and hasta == date(2026, 12, 22)
+    assert desde == date(2026, 12, 17) and hasta == date(2026, 12, 24)
 
 
 def test_pedido_atrasado_no_promete_fecha_pasada():

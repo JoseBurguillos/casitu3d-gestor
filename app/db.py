@@ -202,6 +202,15 @@ def crear_pedido(pedido: dict, lineas: list[dict]):
                          for l in lineas])
 
 
+def cambiar_fechas(pedido_id: int, desde: date, hasta: date) -> bool:
+    """Cambia las fechas de envío. Devuelve True si eran distintas."""
+    with conectar() as con:
+        c = con.execute("UPDATE pedidos SET envio_desde = ?, envio_hasta = ? "
+                        "WHERE id = ? AND (envio_desde <> ? OR envio_hasta <> ?)",
+                        (desde.isoformat(), hasta.isoformat(), pedido_id, desde.isoformat(), hasta.isoformat()))
+        return c.rowcount > 0
+
+
 def existe_pedido(pedido_id: int) -> bool:
     with conectar() as con:
         return con.execute("SELECT 1 FROM pedidos WHERE id = ?", (pedido_id,)).fetchone() is not None

@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import json
+from datetime import date
 
 from app import db, shopify
 
@@ -44,7 +45,8 @@ def test_webhook_crea_pedido_personalizado(cliente):
     p = db.obtener_pedido(1095)
     assert p["personalizado"] and p["fase"] == 0 and p["modelo"] == "revisar"
     assert p["creado"] == "2026-12-02"                         # fecha en hora de España
-    assert (p["envio_desde"], p["envio_hasta"]) == ("2026-12-16", "2026-12-23")
+    # Sin Shopify conectado se calcula: 10 y 15 laborables saltando el 7, 8 y 25 de diciembre.
+    assert (p["envio_desde"], p["envio_hasta"]) == ("2026-12-18", "2026-12-28")
     assert [l["producto"] for l in p["lineas"]] == ["Funko Pop personalizado desde foto"]   # sin la propina
     at = p["lineas"][0]["atributos"]
     assert at["Instrucciones"] == "Con la chaqueta negra" and "_interno" not in at
@@ -89,6 +91,33 @@ def test_desde_graphql():
                                   "customAttributes": []}]}}
     pedido, lineas = shopify.desde_graphql(o)
     assert pedido["id"] == 1074 and pedido["fase"] == 1 and lineas[0]["variante"] == "Sin caja"
+
+
+def test_fecha_limite_es_la_de_shopify():
+    # Pedido #1074: Shopify dice "Preparar antes de" el 3 de diciembre.
+    o = {"id": "gid://shopify/Order/1", "name": "#1074", "createdAt": "2026-11-20T18:53:09Z", "email": "",
+         "shippingAddress": {"firstName": "Ester", "lastName": "E", "city": "Leganés"},
+         "totalPriceSet": {"shopMoney": {"amount": "29.99"}},
+         "lineItems": {"nodes": [{"title": "LUCHO RK Y LA PANTERA", "variantTitle": "Sin caja", "quantity": 1,
+                                  "originalUnitPriceSet": {"shopMoney": {"amount": "25.0"}}, "requiresShipping": True,
+                                  "customAttributes": []}]},
+         "fulfillmentOrders": {"nodes": [{"fulfillBy": "2026-12-03T11:00:00Z"}]}}
+    pedido, _ = shopify.desde_graphql(o)
+    assert pedido["envio_hasta"] == date(2026, 12, 3)
+    assert pedido["envio_desde"] <= pedido["envio_hasta"]
+
+
+def test_importar_corrige_fechas_de_pedidos_guardados(cliente, monkeypatch):
+    enviar(cliente, PEDIDO)                      # se guarda con la fecha calculada
+    gid = db.obtener_pedido(1095)["shopify_id"]
+    o = {"id": gid, "name": "#1095", "createdAt": "2026-12-01T20:27:12Z", "email": "", "cancelledAt": None,
+         "shippingAddress": {}, "totalPriceSet": {"shopMoney": {"amount": "29.99"}},
+         "lineItems": {"nodes": []}, "fulfillmentOrders": {"nodes": [{"fulfillBy": "2026-12-16T11:00:00Z"}]}}
+    monkeypatch.setattr(shopify, "graphql", lambda *a, **k: {"orders": {
+        "nodes": [o], "pageInfo": {"hasNextPage": False, "endCursor": None}}})
+    assert shopify.importar_abiertos() == (0, 1, 1)
+    assert db.obtener_pedido(1095)["envio_hasta"] == "2026-12-16"
+    assert shopify.importar_abiertos() == (0, 1, 0)   # ya estaba bien: no se toca
 
 
 # --- Estados en Shopify ----------------------------------------------------
