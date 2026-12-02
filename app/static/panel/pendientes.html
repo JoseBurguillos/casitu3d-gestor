@@ -73,7 +73,7 @@ function fila(p){
   const pl = plazo(p), d = fechaDe(p.limite);
   return `<article class="ticket" tabindex="0" data-id="${p.id}" style="--u:${pl.u}">
     <div class="day"><b>${d.getDate()}</b><small>${MESES[d.getMonth()]}</small></div>
-    <div class="who"><h3>${esc(p.cliente)} <span class="num">#${p.id}</span></h3><p><strong>${pl.txt}</strong>, ${esc(p.producto)}</p></div>
+    <div class="who"><h3>${esc(p.cliente)} <span class="num">#${p.id}</span></h3><p><strong>${pl.txt}</strong>, ${esc(p.producto)}</p><p class="pedido-el">Pedido el ${fecha(p.creado)}</p></div>
     <span class="phase-pill" style="--pc:${FASES[p.fase].c}"><i></i>${FASES[p.fase].n}</span>
     ${botonAccion(p)}
   </article>`;

@@ -88,6 +88,7 @@ function card(p){
     <header><h3>${esc(p.cliente)}</h3><span class="num">#${p.id}</span></header>
     <p class="prod">${esc(p.producto)}</p>
     <p class="plazo"><strong>${pl.txt}</strong><span>${fecha(p.limite)}</span></p>
+    <p class="pedido-el">Pedido el ${fecha(p.creado)}</p>
     ${p.custom && p.fase<4 ? '<span class="tag">Personalizada</span>' : ''}
     ${p.cajas.total && p.fase<4 ? (p.cajas.hechas === p.cajas.total ? '<span class="tag tag-caja-ok">Caja hecha</span>' : '<span class="tag tag-caja">Caja pendiente</span>') : ''}
     ${p.oculto ? '<span class="tag tag-hidden">Oculto</span>' : ''}

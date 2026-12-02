@@ -142,3 +142,22 @@ def test_caja_no_sale_en_el_seguimiento(cliente):
                     [{"producto": "Clarent", "variante": "Con caja", "precio": 34.99}])
     datos = cliente.get("/api/seguimiento/3001").json()
     assert "caja_hecha" not in str(datos) and datos["productos"][0]["variante"] == "Con caja"
+
+
+# --- Modelo solo para figuras personalizadas --------------------------------
+def test_catalogo_no_admite_modelo(cliente):
+    nuevo_pedido(id_=4000, personalizado=False, fase=1)
+    entrar(cliente)
+    assert cliente.patch("/api/pedidos/4000", json={"modelo": "revisar"}).status_code == 400
+    assert cliente.patch("/api/pedidos/4000", json={"fase": 0}).status_code == 400
+
+
+def test_pedido_mixto_marca_que_producto_es_personalizado(cliente):
+    db.crear_pedido({"id": 4001, "nombre": "Dani", "creado": date(2026, 11, 30), "personalizado": 1, "fase": 0,
+                     "modelo": "revisar", "envio_desde": date(2026, 12, 14), "envio_hasta": date(2026, 12, 21), "total": 70},
+                    [{"producto": "Funko Pop personalizado desde foto", "variante": "Sin caja",
+                      "atributos": {"Foto principal": "https://cdn.shopify.com/s/files/1/0/uploads/x.jpg"}},
+                     {"producto": "Quevedo – El Baifo", "variante": "Con caja", "atributos": {"Caja incluida": "Sí"}}])
+    entrar(cliente)
+    lineas = cliente.get("/api/pedidos").json()[0]["lineas"]
+    assert [l["personalizada"] for l in lineas] == [True, False]

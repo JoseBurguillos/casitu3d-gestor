@@ -75,12 +75,7 @@ def _fecha_local(marca: str) -> date:
     return datetime.fromisoformat(marca.replace("Z", "+00:00")).astimezone(ZoneInfo(config.ZONA_HORARIA)).date()
 
 
-def es_personalizada(titulo: str, atributos: dict) -> bool:
-    """Una figura es personalizada si el cliente subió fotos o el producto lo dice en el nombre."""
-    if any("/uploads/" in str(v) for v in atributos.values()):
-        return True
-    t = titulo.lower()
-    return "personaliz" in t and "no personaliz" not in t
+es_personalizada = db.es_personalizada
 
 
 def construir_pedido(*, numero: int, shopify_id: str, creado: date, nombre: str, apellidos: str,

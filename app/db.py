@@ -74,6 +74,15 @@ MIGRACIONES = [("lineas", "atributos", "TEXT DEFAULT '{}'"),
                ("lineas", "caja_hecha", "INTEGER NOT NULL DEFAULT 0")]          # la caja de ese producto ya está hecha
 
 
+def es_personalizada(titulo: str, atributos: dict) -> bool:
+    """Figura personalizada: el cliente subió fotos o el producto lo dice en el nombre.
+    Las de catálogo (Lucho RK, Quevedo, Clarent…) tienen un modelo fijo que nunca se regenera."""
+    if any("/uploads/" in str(v) for v in atributos.values()):
+        return True
+    t = (titulo or "").lower()
+    return "personaliz" in t and "no personaliz" not in t
+
+
 def lleva_caja(variante: str, atributos: dict) -> bool:
     """El producto lleva caja si la variante es 'Con caja…' o el cliente marcó 'Caja incluida: Sí'."""
     if "con caja" in (variante or "").lower():
@@ -118,7 +127,8 @@ def _pedido(con, fila) -> dict:
         at = json.loads(r["atributos"] or "{}")
         caja = lleva_caja(r["variante"], at)
         p["lineas"].append({**dict(r), "atributos": at, "lleva_caja": caja,
-                            "caja_hecha": caja and bool(r["caja_hecha"])})
+                            "caja_hecha": caja and bool(r["caja_hecha"]),
+                            "personalizada": es_personalizada(r["producto"], at)})
     p["actividad"] = [dict(r) for r in con.execute(
         "SELECT texto, usuario, momento FROM actividad WHERE pedido_id = ? ORDER BY id DESC LIMIT 20", (p["id"],))]
     return p

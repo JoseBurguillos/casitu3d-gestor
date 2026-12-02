@@ -97,6 +97,8 @@ def cambiar_pedido(pedido_id: int, cambio: Cambio, u: dict = Depends(socio)):
     if not p:
         raise HTTPException(404, "Ese pedido no existe")
     c = cambio.model_dump(exclude_none=True)
+    if "modelo" in c and not p["personalizado"]:
+        raise HTTPException(400, "Los productos de catálogo tienen un modelo fijo: no se genera ni se cambia")
     notas = []
     if "fase" in c and c["fase"] != p["fase"]:
         if c["fase"] == 0 and not p["personalizado"]:

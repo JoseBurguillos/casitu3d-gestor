@@ -169,7 +169,7 @@ function ficha(p){
   document.getElementById('sheet-in').innerHTML = `
     <div class="sheet-top"><span>Pedido #${p.id}</span><button class="x" aria-label="Cerrar ficha">×</button></div>
     <div class="row">
-      <div><h2>${esc(p.cliente)}</h2><p class="sum">${euros(p.precio)} pagado</p></div>
+      <div><h2>${esc(p.cliente)}</h2><p class="sum">Pedido el ${fechaL(p.creado)}, ${euros(p.precio)} pagado</p></div>
       <div class="due" style="--u:${pl.u};--ub:${pl.ub}"><strong>${dueTxt}</strong><span>Fecha límite de envío: ${fechaL(p.limite)}</span></div>
     </div>
     <div class="phases" role="group" aria-label="Cambiar fase">
@@ -180,6 +180,7 @@ function ficha(p){
       <div class="stage placeholder-stage"><p>Aquí aparecerán el boceto y el modelo 3D de Meshy.<br><small>Llega en la siguiente fase del proyecto.</small></p></div>
       <div class="model-side">
         <h3>Modelo 3D</h3>
+        ${p.lineas.some(l => !l.personalizada) ? `<p class="para">Solo para: ${p.lineas.filter(l => l.personalizada).map(l => esc(l.producto)).join(', ')}</p>` : ''}
         ${em ? `<span class="pill" style="color:${em[1]};background:${em[2]}">${em[0]}</span>` : ''}
         <div class="kv"><span>Fotos</span><span>Enviadas por el cliente al comprar</span></div>
         <div class="kv"><span>Estilo</span><span>Funko, cabeza grande</span></div>
@@ -226,6 +227,7 @@ function linea(l, pid){
   return `<div class="linea">
     <div class="item"><div>${l.cantidad > 1 ? l.cantidad+' × ' : ''}${esc(l.producto)}<small>${esc(l.variante || 'Sin variante')}</small></div><div>${euros(l.precio)}</div></div>
     ${fotos.length ? `<div class="fotos">${fotos.map(([k,v]) => `<a href="${esc(v)}" target="_blank" rel="noopener" title="${esc(k)}"><img src="${esc(v)}" alt="${esc(k)}" loading="lazy"><span>${esc(k)}</span></a>`).join('')}</div>` : ''}
+    ${l.personalizada ? '' : '<span class="modelo-fijo">Modelo fijo de catálogo: no se genera</span>'}
     ${l.lleva_caja ? `<label class="caja ${l.caja_hecha ? 'ok' : ''}"><input type="checkbox" ${l.caja_hecha ? 'checked' : ''} onchange="marcarCaja(${pid}, ${l.id}, this.checked)"> Caja hecha</label>` : ''}
     ${instr ? `<p class="instr">${esc(instr[1])}</p>` : ''}
     ${otros.filter(x => x !== instr).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
