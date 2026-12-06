@@ -12,6 +12,7 @@ os.environ["DB_PATH"] = str(_tmp / "test.db")
 for _v in ("RAILWAY_ENVIRONMENT", "RAILWAY_ENVIRONMENT_NAME", "RAILWAY_PROJECT_ID"):
     os.environ.pop(_v, None)
 os.environ["SHOPIFY_CLIENT_SECRET"] = "secreto-de-test"
+os.environ["CORREOS_CADA_MIN"] = "0"          # sin revisión automática en los tests
 # Nunca usar las claves reales del .env en los tests (ni Shopify ni Meshy).
 for _v in ("SHOPIFY_TIENDA", "SHOPIFY_CLIENT_ID", "MESHY_API_KEY", "ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN", "ANTHROPIC_API_KEY"):
     os.environ[_v] = ""

@@ -204,3 +204,8 @@ def test_migracion_de_fases_antiguas(tmp_path, monkeypatch):
     assert fases_nuevas == [1, 2, 0, 5]
     db.iniciar()                                  # no se vuelve a aplicar
     assert [p["fase"] for p in sorted(db.listar_pedidos(), key=lambda p: p["id"])] == [1, 2, 0, 5]
+
+
+def test_panel_sin_copias_viejas(cliente):
+    assert cliente.get("/panel/app.js").headers["cache-control"] == "no-cache"
+    assert cliente.get("/seguimiento").headers["cache-control"] == "no-cache"

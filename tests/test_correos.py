@@ -118,3 +118,25 @@ Gracias"""
     assert fs["de"] == "teresa@ejemplo.es" and fs["de_nombre"] == "Teresa N" and fs["pedido"] == ""
     assert fs["cuerpo"] == "Motivo: Quiero hacer un pedido\n\n¿Llegaría antes de Reyes?\nGracias"
     assert correos.formulario_shopify("Hola, sin datos") is None
+
+
+def test_revision_automatica_cada_150_minutos(monkeypatch):
+    import asyncio
+
+    from app import main
+    esperas, llamadas = [], []
+
+    async def dormir(seg):
+        esperas.append(seg)
+        if len(esperas) > 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(main.asyncio, "sleep", dormir)
+    monkeypatch.setattr(config, "CORREOS_CADA_MIN", 150)
+    monkeypatch.setattr(zoho, "configurado", lambda: True)
+    monkeypatch.setattr(correos, "sincronizar", lambda: llamadas.append(1) or 0)
+    try:
+        asyncio.run(main.revisar_correo_periodicamente())
+    except asyncio.CancelledError:
+        pass
+    assert esperas == [300, 9000, 9000] and len(llamadas) == 2     # 5 min al arrancar, luego cada 2 h 30

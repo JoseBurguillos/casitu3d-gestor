@@ -62,6 +62,7 @@ ZOHO_REFRESH_TOKEN = os.environ.get("ZOHO_REFRESH_TOKEN", "")
 # IA que prepara los borradores de respuesta (Claude Haiku: la más barata)
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 MODELO_CORREOS = os.environ.get("MODELO_CORREOS", "claude-haiku-5-5")
+CORREOS_CADA_MIN = int(os.environ.get("CORREOS_CADA_MIN", "150"))   # cada cuánto mirar la bandeja (0 = nunca)
 
 # Valores por defecto de los ajustes editables desde el panel.
 AJUSTES_POR_DEFECTO = {

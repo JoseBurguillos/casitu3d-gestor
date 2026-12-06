@@ -2,6 +2,7 @@
 
 Arrancar en local:  .venv/Scripts/python -m uvicorn app.main:app --reload
 """
+import asyncio
 import json
 import logging
 import time
@@ -38,10 +39,39 @@ async def arranque(_app):
             log.info("Shopify al arrancar: %s pedidos nuevos, %s fechas actualizadas", nuevos, actualizados)
         except Exception:
             log.exception("No se pudo sincronizar con Shopify al arrancar")
+    tarea = asyncio.create_task(revisar_correo_periodicamente()) if config.CORREOS_CADA_MIN > 0 else None
     yield
+    if tarea:
+        tarea.cancel()
+
+
+async def revisar_correo_periodicamente():
+    """Mira la bandeja de Zoho cada CORREOS_CADA_MIN minutos (150 por defecto) y prepara los borradores.
+    Mientras espera no consume nada; la primera revisión es a los 5 minutos de arrancar."""
+    espera = 5 * 60
+    while True:
+        await asyncio.sleep(espera)
+        espera = config.CORREOS_CADA_MIN * 60
+        if not zoho.configurado():
+            continue
+        try:
+            nuevos = await asyncio.to_thread(correos.sincronizar)
+            log.info("Revisión automática del correo: %s nuevos", nuevos)
+        except Exception:
+            log.exception("Falló la revisión automática del correo")
 
 
 app = FastAPI(title="Casi Tú 3D", lifespan=arranque, docs_url=None, redoc_url=None)
+@app.middleware("http")
+async def sin_copias_viejas(request: Request, call_next):
+    """El navegador comprueba siempre si el panel o el seguimiento han cambiado (con etag no se
+    vuelve a descargar si sigue igual), para que cada actualización se vea sin tener que borrar caché."""
+    respuesta = await call_next(request)
+    if request.url.path.startswith(("/panel", "/seguimiento")):
+        respuesta.headers["Cache-Control"] = "no-cache"
+    return respuesta
+
+
 app.add_middleware(SessionMiddleware, secret_key=config.SECRET_KEY, https_only=config.PRODUCCION,
                    same_site="lax", max_age=30 * 86400, session_cookie="casitu3d")
 
