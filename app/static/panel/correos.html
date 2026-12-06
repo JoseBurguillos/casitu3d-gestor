@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Casi Tú 3D — Correos</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+<style>
+.aviso{max-width:980px;padding:14px 16px;border-radius:10px;background:var(--soon-bg);color:#7A3E00;font-size:13.5px;margin:0 0 18px}
+.bandeja{display:grid;grid-template-columns:minmax(280px,380px) 1fr;gap:18px;align-items:start}
+.lista{display:flex;flex-direction:column;gap:6px;max-height:calc(100vh - 230px);overflow-y:auto;padding-right:4px}
+.item-correo{position:relative;display:block;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:11px 12px 11px 16px;overflow:hidden}
+.item-correo::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--u, var(--line))}
+.item-correo:hover{border-color:#C5CDD8}
+.item-correo[aria-current]{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+.item-correo .fila{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.item-correo b{font-family:var(--f-display);font-size:14.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item-correo time{color:var(--faint);font-size:11.5px;white-space:nowrap}
+.item-correo .as{margin:2px 0 6px;font-size:13px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chips{display:flex;gap:5px;flex-wrap:wrap}
+.chip-c{font-size:11px;font-weight:600;border-radius:4px;padding:2px 6px;background:var(--plate);color:var(--muted)}
+.chip-c.delicado{background:var(--late-bg);color:var(--late)}
+.chip-c.pedido{background:var(--accent-bg);color:var(--accent)}
+.chip-c.ok{background:var(--ok-bg);color:var(--ok)}
+.detalle{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:22px 24px;display:flex;flex-direction:column;gap:16px;min-height:300px}
+.detalle h2{font-family:var(--f-display);font-size:22px;margin:0;letter-spacing:-.01em}
+.meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
+.meta strong{color:var(--ink);font-weight:600}
+.cuerpo{white-space:pre-wrap;font-size:14px;line-height:1.55;background:var(--plate);border-radius:10px;padding:14px 16px;max-height:320px;overflow-y:auto}
+.pedido-mini{display:flex;justify-content:space-between;align-items:center;gap:12px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:13.5px}
+.pedido-mini a{color:var(--accent);font-weight:600;text-decoration:none}
+.nota-ia{padding:10px 12px;border-radius:8px;font-size:13px;background:var(--soon-bg);color:#7A3E00}
+.nota-ia.roja{background:var(--late-bg);color:var(--late)}
+.borrador label{display:block;font-weight:600;font-size:13px;margin-bottom:6px}
+.borrador textarea{width:100%;min-height:200px;font:inherit;font-size:14px;line-height:1.55;border:1px solid var(--line);border-radius:10px;padding:12px 14px;resize:vertical}
+.borrador textarea:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+.acciones{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.acciones .desde{margin-left:auto;font-size:12.5px;color:var(--muted)}
+.vacio-c{display:grid;place-items:center;color:var(--muted);text-align:center;font-size:14px;min-height:260px}
+@media (max-width:900px){.bandeja{grid-template-columns:1fr}.lista{max-height:none}}
+</style>
+</head>
+<body data-page="correos">
+<div class="app">
+  <aside class="side" id="side"></aside>
+  <main class="main dots">
+    <div class="head">
+      <div><h1>Correos</h1><p class="today" id="today">Las respuestas las prepara la IA y no se envían hasta que las aprobáis.</p></div>
+      <div class="tools"><button class="btn btn-dark" id="traer">Comprobar correo nuevo</button></div>
+    </div>
+    <div id="avisos"></div>
+    <div id="filtros"></div>
+    <div class="bandeja">
+      <div class="lista" id="lista"></div>
+      <section class="detalle" id="detalle"><div class="vacio-c">Elige un correo de la lista.</div></section>
+    </div>
+  </main>
+</div>
+<script src="app.js"></script>
+<script>
+const CAT = {estado_pedido:'Dónde está mi pedido', plazos:'Plazos', cambio_diseno:'Cambio de diseño', cancelacion:'Cancelación',
+             queja:'Queja', factura:'Factura', otro:'Otro'};
+const DELICADAS = ['cancelacion','queja','factura'];
+const VISTAS = [{k:'revisar', n:'Por revisar', f:c => c.estado==='nuevo' || c.estado==='borrador'},
+                {k:'enviado', n:'Enviados', f:c => c.estado==='enviado'},
+                {k:'descartado', n:'Descartados', f:c => c.estado==='descartado'},
+                {k:'todos', n:'Todos', f:() => true}];
+let correos = [], vista = 'revisar', actual = null, estado = {};
+const corta = f => { const d = new Date(f); return isNaN(d) ? f : d.toLocaleDateString('es-ES', {day:'numeric', month:'short'}) + ' ' + d.toTimeString().slice(0,5); };
+const alias = a => (a || '').split('@')[0].replace(/^./, x => x.toUpperCase());
+
+async function cargarCorreos(){
+  const r = await api('/api/correos');
+  correos = r.correos; estado = r;
+  window.correosPorRevisar = correos.filter(VISTAS[0].f).length;
+  renderPagina();
+}
+window.renderPagina = function(){
+  pintarMenu();
+  const av = [];
+  if (!estado.zoho) av.push('<b>Zoho aún no está conectado.</b> En cuanto lo esté, aquí aparecerán los correos de ayuda@, pedidos@ y administracion@.');
+  if (!estado.ia) av.push('<b>Falta la clave de la IA.</b> Los correos se verán, pero sin borrador preparado.');
+  document.getElementById('avisos').innerHTML = av.map(t => `<p class="aviso">${t}</p>`).join('');
+  document.getElementById('filtros').innerHTML = `<div class="filters" role="group" aria-label="Ver">${VISTAS.map(v =>
+    `<button data-v="${v.k}" aria-pressed="${vista===v.k}"><b>${correos.filter(v.f).length}</b>${v.n}</button>`).join('')}</div>`;
+  const lista = correos.filter(VISTAS.find(v => v.k===vista).f);
+  document.getElementById('lista').innerHTML = lista.map(c => `
+    <button class="item-correo" data-id="${c.id}" ${actual===c.id?'aria-current="true"':''} style="--u:${DELICADAS.includes(c.categoria)?'var(--late)':c.urgente?'var(--soon)':c.estado==='enviado'?'var(--ok)':'var(--line)'}">
+      <span class="fila"><b>${esc(c.de_nombre || c.de)}</b><time>${corta(c.fecha)}</time></span>
+      <p class="as">${esc(c.asunto || '(sin asunto)')}</p>
+      <span class="chips">
+        <span class="chip-c">${esc(alias(c.para))}</span>
+        ${c.categoria ? `<span class="chip-c ${DELICADAS.includes(c.categoria)?'delicado':''}">${CAT[c.categoria] || c.categoria}</span>` : ''}
+        ${c.pedido_id ? `<span class="chip-c pedido">#${c.pedido_id}</span>` : ''}
+        ${c.estado==='enviado' ? '<span class="chip-c ok">Respondido</span>' : ''}
+      </span>
+    </button>`).join('') || '<p class="muted" style="padding:14px">No hay correos aquí.</p>';
+};
+async function abrirCorreo(id){
+  actual = id; renderPagina();
+  const c = await api(`/api/correos/${id}`);
+  const delicado = DELICADAS.includes(c.categoria);
+  const cerrado = c.estado === 'enviado' || c.estado === 'descartado';
+  document.getElementById('detalle').innerHTML = `
+    <div>
+      <h2>${esc(c.asunto || '(sin asunto)')}</h2>
+      <div class="meta"><span>De <strong>${esc(c.de_nombre || '')}</strong> &lt;${esc(c.de)}&gt;</span><span>Entró por <strong>${esc(c.para)}</strong></span><span>${corta(c.fecha)}</span></div>
+    </div>
+    ${c.pedido ? `<div class="pedido-mini"><span><b>Pedido #${c.pedido.id}</b> · ${esc(c.pedido.cliente)} · ${esc(c.pedido.fase_nombre)}</span><a href="tablero.html" onclick="sessionStorage.setItem('abrir', ${c.pedido.id})">Ver pedido</a></div>`
+               : '<p class="muted">No se ha encontrado un pedido de este cliente.</p>'}
+    <div class="cuerpo">${esc(c.cuerpo)}</div>
+    ${c.nota_ia ? `<p class="nota-ia ${delicado?'roja':''}"><b>${delicado ? 'Ojo: ' + (CAT[c.categoria]||'') + '. ' : 'Nota de la IA: '}</b>${esc(c.nota_ia)}</p>` : ''}
+    <div class="borrador">
+      <label for="texto">${cerrado ? (c.estado==='enviado' ? `Respuesta enviada por ${esc(c.revisado_por)}` : 'Descartado') : 'Respuesta (puedes editarla antes de enviar)'}</label>
+      <textarea id="texto" ${cerrado?'readonly':''} placeholder="${estado.ia ? 'Preparando borrador…' : 'Escribe la respuesta'}">${esc(c.borrador)}</textarea>
+    </div>
+    ${cerrado ? '' : `<div class="acciones">
+      <button class="btn btn-accent" id="enviar">Enviar respuesta</button>
+      ${estado.ia ? '<button class="btn" id="regenerar">Rehacer borrador</button>' : ''}
+      <button class="btn" id="descartar">Descartar</button>
+      <span class="desde">Se enviará desde ${esc(c.para)}</span>
+    </div>`}`;
+  if (cerrado) return;
+  const t = document.getElementById('texto');
+  t.onchange = () => api(`/api/correos/${id}/borrador`, {method:'PUT', body: JSON.stringify({texto: t.value})}).catch(e => toast(e.message));
+  document.getElementById('enviar').onclick = async e => {
+    if (!t.value.trim()) return toast('La respuesta está vacía');
+    if (!confirm(`¿Enviar esta respuesta a ${c.de} desde ${c.para}?`)) return;
+    e.target.disabled = true;
+    try { await api(`/api/correos/${id}/enviar`, {method:'POST', body: JSON.stringify({texto: t.value})}); toast('Respuesta enviada'); await cargarCorreos(); abrirCorreo(id); }
+    catch (ex) { toast(ex.message, 6000); e.target.disabled = false; }
+  };
+  const rg = document.getElementById('regenerar');
+  if (rg) rg.onclick = async () => { rg.disabled = true; rg.textContent = 'Preparando…';
+    try { await api(`/api/correos/${id}/borrador`, {method:'POST'}); await cargarCorreos(); abrirCorreo(id); } catch (ex) { toast(ex.message, 6000); rg.disabled = false; rg.textContent = 'Rehacer borrador'; } };
+  document.getElementById('descartar').onclick = async () => {
+    await api(`/api/correos/${id}/descartar`, {method:'POST'}); toast('Correo descartado'); await cargarCorreos(); abrirCorreo(id); };
+}
+document.getElementById('lista').onclick = e => { const b = e.target.closest('[data-id]'); if (b) abrirCorreo(+b.dataset.id); };
+document.getElementById('filtros').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { vista = b.dataset.v; renderPagina(); } };
+document.getElementById('traer').onclick = async e => {
+  const b = e.currentTarget; b.disabled = true; b.textContent = 'Comprobando…';
+  try { const r = await api('/api/correos/sincronizar', {method:'POST'}); toast(r.nuevos ? `${r.nuevos} correos nuevos` : 'No hay correos nuevos'); await cargarCorreos(); }
+  catch (ex) { toast(ex.message, 6000); }
+  b.disabled = false; b.textContent = 'Comprobar correo nuevo';
+};
+document.addEventListener('DOMContentLoaded', () => cargarCorreos().catch(e => toast(e.message)));
+</script>
+</body>
+</html>

@@ -54,6 +54,15 @@ MESHY_MODELO_IMAGEN = os.environ.get("MESHY_MODELO_IMAGEN", "nano-banana")   # b
 MESHY_MODELO_3D = os.environ.get("MESHY_MODELO_3D", "latest")                  # 3D con color: latest (30) o meshy-6-lite (15)
 MESHY_AUTO = os.environ.get("MESHY_AUTO", "1") == "1"   # generar el boceto solo al entrar un pedido nuevo
 
+# Zoho Mail (correos de ayuda@, pedidos@, administracion@)
+ZOHO_CLIENT_ID = os.environ.get("ZOHO_CLIENT_ID", "")
+ZOHO_CLIENT_SECRET = os.environ.get("ZOHO_CLIENT_SECRET", "")
+ZOHO_REFRESH_TOKEN = os.environ.get("ZOHO_REFRESH_TOKEN", "")
+
+# IA que prepara los borradores de respuesta (Claude Haiku: la más barata)
+ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+MODELO_CORREOS = os.environ.get("MODELO_CORREOS", "claude-haiku-5-5")
+
 # Valores por defecto de los ajustes editables desde el panel.
 AJUSTES_POR_DEFECTO = {
     "plazo_min": "10",          # días laborables de producción

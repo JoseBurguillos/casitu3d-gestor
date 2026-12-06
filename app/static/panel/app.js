@@ -134,6 +134,7 @@ function pintarMenu(){
       ${L('tablero.html','tablero','Tablero', revisar ? `${revisar} por revisar` : '')}
       ${L('pendientes.html','pendientes','Pendientes', String(activos().length))}
       ${L('calendario.html','calendario','Calendario', hoy ? `${hoy} para hoy` : '')}
+      ${L('correos.html','correos','Correos', window.correosPorRevisar ? `${window.correosPorRevisar} por revisar` : '')}
     </nav>
     <div class="side-foot">
       ${yo ? `<span>Hola, ${esc(yo.nombre)}</span>` : ''}
@@ -341,5 +342,9 @@ let tt; function toast(m, ms = 2600){ const t = document.getElementById('toast')
 if (document.body.dataset.page !== 'login'){
   montarFicha();
   document.addEventListener('DOMContentLoaded', () =>
-    cargar().then(() => window.renderPagina?.()).catch(e => toast(e.message)));
+    cargar().then(() => {
+      window.renderPagina?.();
+      const pendiente = sessionStorage.getItem('abrir');          // venir desde Correos -> "Ver pedido"
+      if (pendiente && get(pendiente)) { sessionStorage.removeItem('abrir'); abrir(pendiente); }
+    }).catch(e => toast(e.message)));
 }

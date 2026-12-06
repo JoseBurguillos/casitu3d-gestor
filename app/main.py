@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, config, db, fases, fechas, meshy, shopify
+from . import auth, config, correos, db, fases, fechas, meshy, shopify, zoho
 from .fases import ENVIADO, IMPRIMIENDO, PINTANDO, POR_ENVIAR, POR_IMPRIMIR, REVISAR
 
 log = logging.getLogger("casitu3d")
@@ -27,6 +27,7 @@ ESTATICOS = config.BASE / "static"
 async def arranque(_app):
     db.iniciar()
     meshy.iniciar()
+    correos.iniciar()
     # Usuario del taller definido en variables de Railway (PANEL_USUARIO y PANEL_CLAVE_HASH).
     if config.PANEL_USUARIO and config.PANEL_CLAVE_HASH:
         db.crear_usuario(config.PANEL_USUARIO, config.PANEL_NOMBRE, config.PANEL_CLAVE_HASH)
@@ -379,6 +380,84 @@ def saldo_meshy(_: dict = Depends(socio)):
         return {"configurado": True, **meshy.saldo()}
     except Exception as e:
         raise HTTPException(502, f"No se pudo consultar Meshy: {e}")
+
+
+# --- Correos: bandeja unificada y borradores con IA ------------------------------
+def _correo(cid: int) -> dict:
+    c = correos.obtener(cid)
+    if not c:
+        raise HTTPException(404, "Ese correo no existe")
+    if c["pedido_id"]:
+        p = db.obtener_pedido(c["pedido_id"])
+        c["pedido"] = {"id": p["id"], "cliente": f"{p['nombre']} {p['apellidos']}".strip(), "fase": p["fase"],
+                       "fase_nombre": FASES[p["fase"]], "envio_hasta": p["envio_hasta"]} if p else None
+    return c
+
+
+@app.get("/api/correos")
+def lista_correos(estado: str | None = None, _: dict = Depends(socio)):
+    return {"correos": correos.listar(estado), "zoho": zoho.configurado(), "ia": correos.ia_configurada()}
+
+
+@app.post("/api/correos/sincronizar")
+def sincronizar_correos(_: dict = Depends(socio)):
+    if not zoho.configurado():
+        raise HTTPException(400, "Zoho todavía no está conectado")
+    try:
+        nuevos = correos.sincronizar()
+    except Exception as e:
+        log.exception("Fallo al traer correos de Zoho")
+        raise HTTPException(502, f"No se pudo hablar con Zoho: {e}")
+    return {"nuevos": nuevos}
+
+
+@app.get("/api/correos/{cid}")
+def ver_correo(cid: int, _: dict = Depends(socio)):
+    return _correo(cid)
+
+
+@app.post("/api/correos/{cid}/borrador")
+def regenerar_borrador(cid: int, _: dict = Depends(socio)):
+    if not correos.ia_configurada():
+        raise HTTPException(400, "Falta la clave de la IA (ANTHROPIC_API_KEY)")
+    _correo(cid)
+    try:
+        correos.preparar_borrador(cid)
+    except Exception as e:
+        log.exception("Fallo al preparar el borrador %s", cid)
+        raise HTTPException(502, f"La IA no pudo preparar el borrador: {e}")
+    return _correo(cid)
+
+
+class TextoCorreo(BaseModel):
+    texto: str = Field(min_length=2, max_length=20000)
+
+
+@app.put("/api/correos/{cid}/borrador")
+def guardar_borrador(cid: int, t: TextoCorreo, _: dict = Depends(socio)):
+    _correo(cid)
+    correos.actualizar(cid, borrador=t.texto)
+    return _correo(cid)
+
+
+@app.post("/api/correos/{cid}/enviar")
+def enviar_correo(cid: int, t: TextoCorreo, u: dict = Depends(socio)):
+    _correo(cid)
+    try:
+        correos.enviar(cid, t.texto.strip(), u["nombre"])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log.exception("Fallo al enviar el correo %s", cid)
+        raise HTTPException(502, f"Zoho no pudo enviarlo: {e}")
+    return _correo(cid)
+
+
+@app.post("/api/correos/{cid}/descartar")
+def descartar_correo(cid: int, u: dict = Depends(socio)):
+    _correo(cid)
+    correos.actualizar(cid, estado="descartado", revisado_por=u["nombre"])
+    return _correo(cid)
 
 
 # --- Seguimiento público --------------------------------------------------
