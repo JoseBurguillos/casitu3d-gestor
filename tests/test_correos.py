@@ -16,7 +16,16 @@ class ZohoFalso:
                                                       "direcciones": ["casitu@zohomail.eu", "ayuda@casitu3d.com"]})
         monkeypatch.setattr(zoho, "listar", lambda limite=30: mensajes)
         monkeypatch.setattr(zoho, "contenido", lambda fid, mid: f"<p>Hola, ¿cuándo llega el pedido #1047?</p><p>Gracias</p>")
-        monkeypatch.setattr(zoho, "enviar", lambda desde, para, asunto, cuerpo: self.enviados.append((desde, para, asunto, cuerpo)))
+        self.archivos = []
+        monkeypatch.setattr(zoho, "adjuntos", lambda fid, mid: [
+            {"attachmentId": "a1", "attachmentName": "figura.jpg", "attachmentSize": 3},
+            {"attachmentId": "a2", "attachmentName": "virus.exe", "attachmentSize": 3}])
+        monkeypatch.setattr(zoho, "descargar_adjunto", lambda fid, mid, aid: b"JPG")
+
+        def enviar(desde, para, asunto, cuerpo, archivos=None):
+            self.enviados.append((desde, para, asunto, cuerpo))
+            self.archivos.append(archivos or [])
+        monkeypatch.setattr(zoho, "enviar", enviar)
 
 
 class IAFalsa:
@@ -158,3 +167,34 @@ Buenos días, Antonio: hemos revisado los dos pedidos."""
     assert correos.separar_cita("Vale\n\nDe: Casi Tú <ayuda@casitu3d.com>\nEnviado: lunes\nhola")[0] == "Vale"
     # Sin cita
     assert correos.separar_cita("Hola, ¿cuándo llega?") == ("Hola, ¿cuándo llega?", "")
+
+
+def test_fotos_recibidas_y_enviadas(cliente, monkeypatch, tmp_path):
+    import base64
+    monkeypatch.setattr(correos, "CARPETA", tmp_path / "correos")
+    z = ZohoFalso(monkeypatch, [MENSAJE])
+    entrar(cliente)
+    cliente.post("/api/correos/sincronizar")
+    cid = cliente.get("/api/correos").json()["correos"][0]["id"]
+    c = cliente.get(f"/api/correos/{cid}").json()
+    recibidas = [a for a in c["adjuntos"] if a["sentido"] == "recibido"]
+    assert [a["nombre"] for a in recibidas] == ["figura.jpg"]                # el .exe no se descarga
+    r = cliente.get(f"/api/adjuntos/{recibidas[0]['id']}")
+    assert r.content == b"JPG" and r.headers["content-type"] == "image/jpeg"
+
+    foto = "data:image/png;base64," + base64.b64encode(b"PNG").decode()
+    assert cliente.post(f"/api/correos/{cid}/adjuntos", json={"nombre": "malo.exe", "datos": foto}).status_code == 400
+    c = cliente.post(f"/api/correos/{cid}/adjuntos", json={"nombre": "acabado.png", "datos": foto}).json()
+    c = cliente.post(f"/api/correos/{cid}/adjuntos", json={"nombre": "otra.png", "datos": foto}).json()
+    pendientes = [a for a in c["adjuntos"] if a["pendiente"]]
+    assert len(pendientes) == 2
+    cliente.delete(f"/api/correos/{cid}/adjuntos/{pendientes[1]['id']}")
+    cliente.post(f"/api/correos/{cid}/enviar", json={"texto": "Te mandamos una foto real."})
+    assert z.archivos == [[("acabado.png", b"PNG")]]
+    c = cliente.get(f"/api/correos/{cid}").json()
+    assert not any(a["pendiente"] for a in c["adjuntos"])
+    assert cliente.get(f"/api/adjuntos/{recibidas[0]['id']}", cookies={}).status_code in (200, 401)
+
+
+def test_adjuntos_piden_sesion(cliente):
+    assert cliente.get("/api/adjuntos/1").status_code == 401

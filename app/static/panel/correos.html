@@ -30,6 +30,14 @@
 .meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
 .meta strong{color:var(--ink);font-weight:600}
 .cuerpo{white-space:pre-wrap;font-size:14px;line-height:1.55;background:var(--plate);border-radius:10px;padding:14px 16px;max-height:320px;overflow-y:auto}
+.adj{display:flex;flex-wrap:wrap;gap:10px}
+.adj a,.adj .pend{position:relative;display:flex;flex-direction:column;gap:4px;width:110px;text-decoration:none;color:var(--muted);font-size:11px}
+.adj img,.adj .doc{width:110px;height:110px;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:var(--plate)}
+.adj .doc{display:grid;place-items:center;font-weight:700;color:var(--late);font-size:15px}
+.adj a:hover img{border-color:var(--accent)}
+.adj span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.adj .x{position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:50%;border:0;background:rgba(24,33,43,.75);color:#fff;font-size:14px;line-height:1}
+.titulo-adj{font-size:13px;font-weight:600;margin:0 0 6px}
 .historial-c summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--muted)}
 .historial-c .cuerpo{margin-top:8px;color:var(--muted);font-size:13px}
 .pedido-mini{display:flex;justify-content:space-between;align-items:center;gap:12px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:13.5px}
@@ -114,14 +122,18 @@ async function abrirCorreo(id){
     ${c.pedido ? `<div class="pedido-mini"><span><b>Pedido #${c.pedido.id}</b> · ${esc(c.pedido.cliente)} · ${esc(c.pedido.fase_nombre)}</span><a href="tablero.html" onclick="sessionStorage.setItem('abrir', ${c.pedido.id})">Ver pedido</a></div>`
                : '<p class="muted">No se ha encontrado un pedido de este cliente.</p>'}
     <div class="cuerpo">${esc(c.cuerpo)}</div>
+    ${miniaturas(c.adjuntos.filter(a => a.sentido === 'recibido'), 'Fotos y archivos que ha enviado')}
     ${c.historial ? `<details class="historial-c"><summary>Ver conversación anterior</summary><div class="cuerpo">${esc(c.historial)}</div></details>` : ''}
     ${c.nota_ia ? `<p class="nota-ia ${delicado?'roja':''}"><b>${delicado ? 'Ojo: ' + (CAT[c.categoria]||'') + '. ' : 'Nota de la IA: '}</b>${esc(c.nota_ia)}</p>` : ''}
     <div class="borrador">
       <label for="texto">${cerrado ? (c.estado==='enviado' ? `Respuesta enviada por ${esc(c.revisado_por)}` : 'Descartado') : 'Respuesta (puedes editarla antes de enviar)'}</label>
       <textarea id="texto" ${cerrado?'readonly':''} placeholder="${estado.ia ? 'Preparando borrador…' : 'Escribe la respuesta'}">${esc(c.borrador)}</textarea>
     </div>
+    ${cerrado ? miniaturas(c.adjuntos.filter(a => a.sentido === 'enviado'), 'Fotos que enviasteis')
+              : miniaturas(c.adjuntos.filter(a => a.pendiente), 'Fotos que se enviarán con la respuesta', true)}
     ${cerrado ? '' : `<div class="acciones">
       <button class="btn btn-accent" id="enviar">Enviar respuesta</button>
+      <label class="btn" style="cursor:pointer">Adjuntar fotos<input type="file" id="fotos" accept="image/*,application/pdf" multiple hidden></label>
       ${estado.ia ? '<button class="btn" id="regenerar">Rehacer borrador</button>' : ''}
       <button class="btn" id="descartar">Descartar</button>
       <span class="desde">Se enviará desde ${esc(c.para)}</span>
@@ -131,16 +143,38 @@ async function abrirCorreo(id){
   t.onchange = () => api(`/api/correos/${id}/borrador`, {method:'PUT', body: JSON.stringify({texto: t.value})}).catch(e => toast(e.message));
   document.getElementById('enviar').onclick = async e => {
     if (!t.value.trim()) return toast('La respuesta está vacía');
-    if (!confirm(`¿Enviar esta respuesta a ${c.de} desde ${c.para}?`)) return;
+    const nf = c.adjuntos.filter(a => a.pendiente).length;
+    if (!confirm(`¿Enviar esta respuesta a ${c.de} desde ${c.para}${nf ? ` con ${nf} ${nf === 1 ? 'foto' : 'fotos'}` : ''}?`)) return;
     e.target.disabled = true;
     try { await api(`/api/correos/${id}/enviar`, {method:'POST', body: JSON.stringify({texto: t.value})}); toast('Respuesta enviada'); await cargarCorreos(); abrirCorreo(id); }
     catch (ex) { toast(ex.message, 6000); e.target.disabled = false; }
   };
+  document.getElementById('fotos').onchange = async e => {
+    for (const f of e.target.files) {
+      if (f.size > 15 * 1024 * 1024) { toast(`${f.name} pesa más de 15 MB`); continue; }
+      const datos = await new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = mal; r.readAsDataURL(f); });
+      try { await api(`/api/correos/${id}/adjuntos`, {method:'POST', body: JSON.stringify({nombre: f.name, datos})}); }
+      catch (ex) { toast(ex.message, 6000); }
+    }
+    abrirCorreo(id);
+  };
+  document.querySelectorAll('[data-quitar]').forEach(b => b.onclick = async () => {
+    await api(`/api/correos/${id}/adjuntos/${b.dataset.quitar}`, {method:'DELETE'}).catch(ex => toast(ex.message)); abrirCorreo(id); });
   const rg = document.getElementById('regenerar');
   if (rg) rg.onclick = async () => { rg.disabled = true; rg.textContent = 'Preparando…';
     try { await api(`/api/correos/${id}/borrador`, {method:'POST'}); await cargarCorreos(); abrirCorreo(id); } catch (ex) { toast(ex.message, 6000); rg.disabled = false; rg.textContent = 'Rehacer borrador'; } };
   document.getElementById('descartar').onclick = async () => {
     await api(`/api/correos/${id}/descartar`, {method:'POST'}); toast('Correo descartado'); await cargarCorreos(); abrirCorreo(id); };
+}
+function miniaturas(lista, titulo, quitables){
+  if (!lista.length) return '';
+  return `<div><p class="titulo-adj">${titulo} (${lista.length})</p><div class="adj">${lista.map(a => {
+    const url = `/api/adjuntos/${a.id}`, img = a.tipo.startsWith('image/') && a.tipo !== 'image/heic';
+    const vista = img ? `<img src="${url}" alt="${esc(a.nombre)}" loading="lazy">` : `<div class="doc">${a.tipo === 'application/pdf' ? 'PDF' : 'FOTO'}</div>`;
+    return quitables
+      ? `<div class="pend">${vista}<span>${esc(a.nombre)}</span><button class="x" data-quitar="${a.id}" title="Quitar">×</button></div>`
+      : `<a href="${url}" target="_blank" rel="noopener" title="${esc(a.nombre)}">${vista}<span>${esc(a.nombre)}</span></a>`;
+  }).join('')}</div></div>`;
 }
 document.getElementById('lista').onclick = e => { const b = e.target.closest('[data-id]'); if (b) abrirCorreo(+b.dataset.id); };
 document.getElementById('filtros').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { vista = b.dataset.v; renderPagina(); } };

@@ -7,6 +7,7 @@ import html
 import json
 import logging
 import re
+from pathlib import Path
 from datetime import date, datetime
 
 import anthropic
@@ -41,12 +42,28 @@ CREATE TABLE IF NOT EXISTS correos (
     revisado_por TEXT DEFAULT '',
     UNIQUE (origen, externo_id)
 );
+CREATE TABLE IF NOT EXISTS adjuntos (
+    id INTEGER PRIMARY KEY,
+    correo_id INTEGER NOT NULL REFERENCES correos(id) ON DELETE CASCADE,
+    sentido TEXT NOT NULL,               -- recibido | enviado
+    nombre TEXT NOT NULL,
+    tipo TEXT DEFAULT '',
+    tamano INTEGER DEFAULT 0,
+    archivo TEXT DEFAULT '',             -- guardado en DATOS/correos
+    pendiente INTEGER NOT NULL DEFAULT 0 -- foto preparada para la próxima respuesta, aún sin enviar
+);
 """
+CARPETA = config.DATOS / "correos"
+MAX_ADJUNTO = 15 * 1024 * 1024
+TIPOS_IMAGEN = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+                ".gif": "image/gif", ".heic": "image/heic", ".pdf": "application/pdf"}
 
 
 def iniciar():
     with db.conectar() as con:
         con.executescript(ESQUEMA)
+        if "adjuntos_ok" not in {r["name"] for r in con.execute("PRAGMA table_info(correos)")}:
+            con.execute("ALTER TABLE correos ADD COLUMN adjuntos_ok INTEGER NOT NULL DEFAULT 0")   # ya descargados
         if "historial" not in {r["name"] for r in con.execute("PRAGMA table_info(correos)")}:
             con.execute("ALTER TABLE correos ADD COLUMN historial TEXT DEFAULT ''")
             for r in con.execute("SELECT id, cuerpo FROM correos").fetchall():   # separar los ya guardados
@@ -168,6 +185,10 @@ def sincronizar() -> int:
                        "pedido_id": buscar_pedido(remitente, asunto, texto)})
         if cid:
             nuevos += 1
+            try:
+                traer_adjuntos(cid)
+            except Exception as e:
+                log.warning("No se pudieron traer los adjuntos del correo %s: %s", cid, e)
             if ia_configurada():
                 try:
                     preparar_borrador(cid)
@@ -239,12 +260,81 @@ def preparar_borrador(cid: int) -> dict:
 
 
 # --- Enviar ----------------------------------------------------------------------
+# --- Adjuntos (fotos) ------------------------------------------------------------
+def _tipo(nombre: str) -> str:
+    return TIPOS_IMAGEN.get(Path(nombre).suffix.lower(), "application/octet-stream")
+
+
+def _nombre_seguro(nombre: str) -> str:
+    limpio = re.sub(r"[^\w.\- ]", "_", Path(nombre).name).strip() or "archivo"
+    return limpio[-120:]
+
+
+def listar_adjuntos(cid: int) -> list[dict]:
+    with db.conectar() as con:
+        return [dict(r) for r in con.execute("SELECT id, sentido, nombre, tipo, tamano, pendiente FROM adjuntos "
+                                             "WHERE correo_id = ? ORDER BY id", (cid,))]
+
+
+def obtener_adjunto(aid: int) -> dict | None:
+    with db.conectar() as con:
+        r = con.execute("SELECT * FROM adjuntos WHERE id = ?", (aid,)).fetchone()
+        return dict(r) if r else None
+
+
+def _guardar_adjunto(cid: int, sentido: str, nombre: str, datos: bytes, pendiente: bool) -> int:
+    CARPETA.mkdir(parents=True, exist_ok=True)
+    with db.conectar() as con:
+        cur = con.execute("INSERT INTO adjuntos (correo_id, sentido, nombre, tipo, tamano, pendiente) VALUES (?, ?, ?, ?, ?, ?)",
+                          (cid, sentido, _nombre_seguro(nombre), _tipo(nombre), len(datos), int(pendiente)))
+        aid = cur.lastrowid
+        archivo = f"{cid}-{aid}{Path(nombre).suffix.lower()[:6]}"
+        (CARPETA / archivo).write_bytes(datos)
+        con.execute("UPDATE adjuntos SET archivo = ? WHERE id = ?", (archivo, aid))
+    return aid
+
+
+def traer_adjuntos(cid: int):
+    """Descarga de Zoho las fotos y PDFs que mandó el cliente (una sola vez por correo)."""
+    c = obtener(cid)
+    if not c or c["adjuntos_ok"] or c["origen"] != "zoho" or not zoho.configurado():
+        return
+    for a in zoho.adjuntos(c["carpeta_id"], c["externo_id"]):
+        nombre = a.get("attachmentName") or "adjunto"
+        if _tipo(nombre) == "application/octet-stream" or int(a.get("attachmentSize") or 0) > MAX_ADJUNTO:
+            continue                                     # solo imágenes y PDF de tamaño razonable
+        datos = zoho.descargar_adjunto(c["carpeta_id"], c["externo_id"], str(a["attachmentId"]))
+        _guardar_adjunto(cid, "recibido", nombre, datos, pendiente=False)
+    actualizar(cid, adjuntos_ok=1)
+
+
+def preparar_adjunto(cid: int, nombre: str, datos: bytes) -> int:
+    if _tipo(nombre) == "application/octet-stream":
+        raise ValueError("Solo se pueden adjuntar imágenes (JPG, PNG, WEBP, GIF, HEIC) o PDF")
+    if len(datos) > MAX_ADJUNTO:
+        raise ValueError("La foto pesa más de 15 MB")
+    return _guardar_adjunto(cid, "enviado", nombre, datos, pendiente=True)
+
+
+def quitar_adjunto(cid: int, aid: int):
+    a = obtener_adjunto(aid)
+    if not a or a["correo_id"] != cid or not a["pendiente"]:
+        raise ValueError("Ese adjunto no se puede quitar")
+    (CARPETA / a["archivo"]).unlink(missing_ok=True)
+    with db.conectar() as con:
+        con.execute("DELETE FROM adjuntos WHERE id = ?", (aid,))
+
+
 def enviar(cid: int, texto: str, usuario: str) -> dict:
     c = obtener(cid)
     if c["estado"] == "enviado":
         raise ValueError("Este correo ya se respondió")
     asunto = c["asunto"] if c["asunto"].lower().startswith("re:") else f"Re: {c['asunto']}"
-    zoho.enviar(c["para"], c["de"], asunto, texto)
+    pendientes = [a for a in listar_adjuntos(cid) if a["pendiente"]]
+    archivos = [(a["nombre"], (CARPETA / obtener_adjunto(a["id"])["archivo"]).read_bytes()) for a in pendientes]
+    zoho.enviar(c["para"], c["de"], asunto, texto, archivos)
+    with db.conectar() as con:
+        con.execute("UPDATE adjuntos SET pendiente = 0 WHERE correo_id = ? AND pendiente = 1", (cid,))
     actualizar(cid, estado="enviado", borrador=texto, enviado_el=datetime.now().isoformat(timespec="minutes"),
                revisado_por=usuario)
     if c["pedido_id"]:

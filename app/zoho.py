@@ -85,10 +85,45 @@ def texto_plano(contenido_html: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", t).strip()
 
 
-def enviar(desde: str, para: str, asunto: str, cuerpo: str) -> dict:
-    return _api("POST", f"/accounts/{cuenta()['id']}/messages", json={
-        "fromAddress": desde, "toAddress": para, "subject": asunto,
-        "content": cuerpo, "mailFormat": "plaintext"})
+def adjuntos(folder_id: str, message_id: str) -> list[dict]:
+    """Adjuntos de un correo recibido (incluidas las fotos pegadas dentro del texto)."""
+    d = _api("GET", f"/accounts/{cuenta()['id']}/folders/{folder_id}/messages/{message_id}/attachmentinfo",
+             params={"includeInline": "true"}).get("data", {})
+    vistos, lista = set(), []
+    for a in (d.get("attachments") or []) + (d.get("inline") or []):   # la misma foto puede venir en las dos listas
+        clave = (a.get("attachmentName"), a.get("attachmentSize"))
+        if a.get("attachmentId") not in vistos and clave not in vistos:
+            vistos.update({a.get("attachmentId"), clave})
+            lista.append(a)
+    return lista
+
+
+def descargar_adjunto(folder_id: str, message_id: str, adjunto_id: str) -> bytes:
+    r = httpx.get(f"{API}/accounts/{cuenta()['id']}/folders/{folder_id}/messages/{message_id}/attachments/{adjunto_id}",
+                  headers={"Authorization": f"Zoho-oauthtoken {_acceso()}", "Accept": "application/octet-stream"},
+                  timeout=60)
+    r.raise_for_status()
+    return r.content
+
+
+def subir_adjunto(nombre: str, datos: bytes) -> dict:
+    """Sube un archivo a Zoho para adjuntarlo después a un envío."""
+    r = httpx.post(f"{API}/accounts/{cuenta()['id']}/messages/attachments", params={"fileName": nombre},
+                   headers={"Authorization": f"Zoho-oauthtoken {_acceso()}", "Content-Type": "application/octet-stream"},
+                   content=datos, timeout=60)
+    datos_r = r.json() if r.content else {}
+    if r.status_code >= 400:
+        raise RuntimeError(f"Zoho no aceptó el adjunto {nombre}: {datos_r}")
+    d = datos_r["data"]
+    d = d[0] if isinstance(d, list) else d
+    return {"storeName": d["storeName"], "attachmentPath": d["attachmentPath"], "attachmentName": d["attachmentName"]}
+
+
+def enviar(desde: str, para: str, asunto: str, cuerpo: str, archivos: list[tuple[str, bytes]] | None = None) -> dict:
+    datos = {"fromAddress": desde, "toAddress": para, "subject": asunto, "content": cuerpo, "mailFormat": "plaintext"}
+    if archivos:
+        datos["attachments"] = [subir_adjunto(nombre, contenido) for nombre, contenido in archivos]
+    return _api("POST", f"/accounts/{cuenta()['id']}/messages", json=datos)
 
 
 # --- Terminal -------------------------------------------------------------------

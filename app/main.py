@@ -3,6 +3,8 @@
 Arrancar en local:  .venv/Scripts/python -m uvicorn app.main:app --reload
 """
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import time
@@ -417,6 +419,11 @@ def _correo(cid: int) -> dict:
     c = correos.obtener(cid)
     if not c:
         raise HTTPException(404, "Ese correo no existe")
+    try:
+        correos.traer_adjuntos(cid)          # los correos que entraron antes de esta función
+    except Exception as e:
+        log.warning("No se pudieron traer los adjuntos del correo %s: %s", cid, e)
+    c["adjuntos"] = correos.listar_adjuntos(cid)
     if c["pedido_id"]:
         p = db.obtener_pedido(c["pedido_id"])
         c["pedido"] = {"id": p["id"], "cliente": f"{p['nombre']} {p['apellidos']}".strip(), "fase": p["fase"],
@@ -481,6 +488,40 @@ def enviar_correo(cid: int, t: TextoCorreo, u: dict = Depends(socio)):
         log.exception("Fallo al enviar el correo %s", cid)
         raise HTTPException(502, f"Zoho no pudo enviarlo: {e}")
     return _correo(cid)
+
+
+class Adjunto(BaseModel):
+    nombre: str = Field(min_length=1, max_length=200)
+    datos: str = Field(max_length=21_000_000)          # base64 de hasta 15 MB
+
+
+@app.post("/api/correos/{cid}/adjuntos")
+def adjuntar(cid: int, a: Adjunto, _: dict = Depends(socio)):
+    _correo(cid)
+    try:
+        datos = base64.b64decode(a.datos.split(",", 1)[-1], validate=True)
+        correos.preparar_adjunto(cid, a.nombre, datos)
+    except (ValueError, binascii.Error) as e:
+        raise HTTPException(400, str(e) or "Archivo no válido")
+    return _correo(cid)
+
+
+@app.delete("/api/correos/{cid}/adjuntos/{aid}")
+def quitar_adjunto(cid: int, aid: int, _: dict = Depends(socio)):
+    try:
+        correos.quitar_adjunto(cid, aid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _correo(cid)
+
+
+@app.get("/api/adjuntos/{aid}")
+def ver_adjunto(aid: int, descargar: bool = False, _: dict = Depends(socio)):
+    a = correos.obtener_adjunto(aid)
+    if not a or not (correos.CARPETA / a["archivo"]).exists():
+        raise HTTPException(404, "Adjunto no disponible")
+    return FileResponse(correos.CARPETA / a["archivo"], media_type=a["tipo"],
+                        filename=a["nombre"] if descargar else None)
 
 
 @app.post("/api/correos/{cid}/descartar")
