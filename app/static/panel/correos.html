@@ -30,6 +30,8 @@
 .meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
 .meta strong{color:var(--ink);font-weight:600}
 .cuerpo{white-space:pre-wrap;font-size:14px;line-height:1.55;background:var(--plate);border-radius:10px;padding:14px 16px;max-height:320px;overflow-y:auto}
+.historial-c summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--muted)}
+.historial-c .cuerpo{margin-top:8px;color:var(--muted);font-size:13px}
 .pedido-mini{display:flex;justify-content:space-between;align-items:center;gap:12px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:13.5px}
 .pedido-mini a{color:var(--accent);font-weight:600;text-decoration:none}
 .nota-ia{padding:10px 12px;border-radius:8px;font-size:13px;background:var(--soon-bg);color:#7A3E00}
@@ -112,6 +114,7 @@ async function abrirCorreo(id){
     ${c.pedido ? `<div class="pedido-mini"><span><b>Pedido #${c.pedido.id}</b> · ${esc(c.pedido.cliente)} · ${esc(c.pedido.fase_nombre)}</span><a href="tablero.html" onclick="sessionStorage.setItem('abrir', ${c.pedido.id})">Ver pedido</a></div>`
                : '<p class="muted">No se ha encontrado un pedido de este cliente.</p>'}
     <div class="cuerpo">${esc(c.cuerpo)}</div>
+    ${c.historial ? `<details class="historial-c"><summary>Ver conversación anterior</summary><div class="cuerpo">${esc(c.historial)}</div></details>` : ''}
     ${c.nota_ia ? `<p class="nota-ia ${delicado?'roja':''}"><b>${delicado ? 'Ojo: ' + (CAT[c.categoria]||'') + '. ' : 'Nota de la IA: '}</b>${esc(c.nota_ia)}</p>` : ''}
     <div class="borrador">
       <label for="texto">${cerrado ? (c.estado==='enviado' ? `Respuesta enviada por ${esc(c.revisado_por)}` : 'Descartado') : 'Respuesta (puedes editarla antes de enviar)'}</label>

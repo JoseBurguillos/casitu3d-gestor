@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS correos (
     para TEXT DEFAULT '',                -- dirección por la que entró (ayuda@, pedidos@…)
     asunto TEXT DEFAULT '',
     fecha TEXT NOT NULL,
-    cuerpo TEXT DEFAULT '',
+    cuerpo TEXT DEFAULT '',              -- solo lo que escribe ahora el cliente
+    historial TEXT DEFAULT '',           -- la conversación anterior que cita debajo
     pedido_id INTEGER,
     categoria TEXT DEFAULT '',
     urgente INTEGER NOT NULL DEFAULT 0,
@@ -46,6 +47,29 @@ CREATE TABLE IF NOT EXISTS correos (
 def iniciar():
     with db.conectar() as con:
         con.executescript(ESQUEMA)
+        if "historial" not in {r["name"] for r in con.execute("PRAGMA table_info(correos)")}:
+            con.execute("ALTER TABLE correos ADD COLUMN historial TEXT DEFAULT ''")
+            for r in con.execute("SELECT id, cuerpo FROM correos").fetchall():   # separar los ya guardados
+                nuevo, citado = separar_cita(r["cuerpo"] or "")
+                con.execute("UPDATE correos SET cuerpo = ?, historial = ? WHERE id = ?", (nuevo, citado, r["id"]))
+
+
+# Líneas con las que los programas de correo empiezan la conversación citada.
+_CITA = re.compile(
+    r"^\s*(?:"
+    r"(?:El|On)\s[^\n]{0,250}?(?:\n[^\n]{0,250}?)?(?:escribi[óo]|wrote)\s*:"     # El sáb, 5 dic …, X escribió:
+    r"|-{2,}\s*(?:Original Message|Mensaje original|Forwarded message|Mensaje reenviado)[^\n]*"
+    r"|(?:De|From):\s[^\n]+\n\s*(?:Para|To|Enviado|Sent|Fecha|Date):"
+    r"|>[^\n]*"
+    r")", re.IGNORECASE | re.MULTILINE)
+
+
+def separar_cita(texto: str) -> tuple[str, str]:
+    """Separa lo que escribe ahora el remitente de la conversación anterior que cita debajo."""
+    m = _CITA.search(texto)
+    if not m or not texto[:m.start()].strip():
+        return texto.strip(), ""
+    return texto[:m.start()].strip(), texto[m.start():].strip()
 
 
 def ia_configurada() -> bool:
@@ -74,7 +98,8 @@ def actualizar(cid: int, **campos):
 
 def guardar(c: dict) -> int | None:
     """Guarda un correo nuevo; devuelve su id, o None si ya estaba."""
-    campos = ["origen", "externo_id", "carpeta_id", "de", "de_nombre", "para", "asunto", "fecha", "cuerpo", "pedido_id"]
+    campos = ["origen", "externo_id", "carpeta_id", "de", "de_nombre", "para", "asunto", "fecha", "cuerpo", "historial",
+              "pedido_id"]
     with db.conectar() as con:
         cur = con.execute(f"INSERT OR IGNORE INTO correos ({', '.join(campos)}) VALUES ({', '.join('?' * len(campos))})",
                           [c.get(k) for k in campos])
@@ -136,9 +161,10 @@ def sincronizar() -> int:
         recibido = datetime.fromtimestamp(int(m.get("receivedTime", 0)) / 1000).isoformat(timespec="minutes")
         destinatarios = html.unescape(m.get("toAddress") or "").lower()
         para = next((d for d in propias if d in destinatarios and d != zoho.cuenta()["principal"]), zoho.cuenta()["principal"])
+        texto, historial = separar_cita(texto)
         cid = guardar({"origen": "zoho", "externo_id": str(m["messageId"]), "carpeta_id": str(m["folderId"]),
                        "de": remitente, "de_nombre": nombre, "para": para,
-                       "asunto": asunto, "fecha": recibido, "cuerpo": texto[:20000],
+                       "asunto": asunto, "fecha": recibido, "cuerpo": texto[:20000], "historial": historial[:20000],
                        "pedido_id": buscar_pedido(remitente, asunto, texto)})
         if cid:
             nuevos += 1
@@ -199,7 +225,10 @@ def preparar_borrador(cid: int) -> dict:
                  "cache_control": {"type": "ephemeral"}}],
         messages=[{"role": "user", "content":
                    f"Hoy es {date.today().isoformat()}.\n\n# Pedido\n{_contexto_pedido(c['pedido_id'])}\n\n"
-                   f"# Correo recibido en {c['para']}\nDe: {c['de_nombre']} <{c['de']}>\nAsunto: {c['asunto']}\n\n{c['cuerpo'][:8000]}"}])
+                   f"# Correo recibido en {c['para']}\nDe: {c['de_nombre']} <{c['de']}>\nAsunto: {c['asunto']}\n\n"
+                   f"## Mensaje nuevo (responde a esto)\n{c['cuerpo'][:8000]}"
+                   + (f"\n\n## Conversación anterior citada (solo contexto; incluye lo que ya respondió el equipo)\n"
+                      f"{c['historial'][:6000]}" if c.get("historial") else "")}])
     if r.stop_reason == "refusal":
         raise RuntimeError("La IA no quiso preparar este borrador")
     texto = next(b.text for b in r.content if b.type == "text")

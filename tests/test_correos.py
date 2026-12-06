@@ -140,3 +140,21 @@ def test_revision_automatica_cada_150_minutos(monkeypatch):
     except asyncio.CancelledError:
         pass
     assert esperas == [300, 9000, 9000] and len(llamadas) == 2     # 5 min al arrancar, luego cada 2 h 30
+
+
+def test_separa_mensaje_nuevo_de_la_cita():
+    t = """Quiero cancelar el 1100, pagué con Klarna.
+
+El dom, 6 dic 2026, 12:48, Casi Tú 3d · Ayuda <ayuda@casitu3d.com> escribió:
+
+Buenos días, Antonio: hemos revisado los dos pedidos."""
+    nuevo, citado = correos.separar_cita(t)
+    assert nuevo == "Quiero cancelar el 1100, pagué con Klarna."
+    assert citado.startswith("El dom, 6 dic") and "Antonio" in citado
+    # Gmail parte la línea en dos
+    nuevo, citado = correos.separar_cita("Gracias!\n\nEl sáb, 5 dic 2026 a las 18:34, Casi Tú 3d (<ayuda@casitu3d.com>)\nescribió:\n> hola")
+    assert nuevo == "Gracias!" and "escribió" in citado
+    # Outlook: De / Para
+    assert correos.separar_cita("Vale\n\nDe: Casi Tú <ayuda@casitu3d.com>\nEnviado: lunes\nhola")[0] == "Vale"
+    # Sin cita
+    assert correos.separar_cita("Hola, ¿cuándo llega?") == ("Hola, ¿cuándo llega?", "")
