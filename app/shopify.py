@@ -121,6 +121,28 @@ def construir_pedido(*, numero: int, shopify_id: str, creado: date, nombre: str,
     return pedido, lineas
 
 
+DIRECCION_CAMPOS = ("firstName", "lastName", "company", "address1", "address2", "city",
+                    "zip", "provinceCode", "countryCode", "phone")
+DIRECCION_GQL = "firstName lastName company address1 address2 city zip provinceCode countryCodeV2 phone"
+LINEAS_GQL = """id title variantTitle quantity currentQuantity requiresShipping
+    image { url(transform: {maxWidth: 240}) }
+    originalUnitPriceSet { shopMoney { amount } } customAttributes { key value }"""
+
+
+def _direccion(d):
+    return {k: d.get(k) or "" for k in DIRECCION_CAMPOS if d.get(k)} | (
+        {"countryCode": d["countryCodeV2"]} if d.get("countryCodeV2") else {})
+
+
+def _linea(o):
+    return {"producto": o["title"], "variante": o.get("variantTitle") or "",
+            "cantidad": o.get("currentQuantity", o["quantity"]),
+            "precio": float(o["originalUnitPriceSet"]["shopMoney"]["amount"]),
+            "atributos": {a["key"]: a["value"] for a in o.get("customAttributes") or [] if not a["key"].startswith("_")},
+            "es_producto": o.get("requiresShipping", True),
+            "shopify_linea": o.get("id", ""), "imagen": (o.get("image") or {}).get("url", "")}
+
+
 def desde_webhook(o: dict) -> tuple[dict, list[dict]]:
     """Pedido tal como llega en el webhook orders/create (formato REST)."""
     dir_ = o.get("shipping_address") or {}
@@ -131,8 +153,9 @@ def desde_webhook(o: dict) -> tuple[dict, list[dict]]:
         "atributos": {p["name"]: p["value"] for p in li.get("properties") or []
                       if p.get("name") and not str(p["name"]).startswith("_")},
         "es_producto": li.get("product_id") is not None,
+        "shopify_linea": li.get("admin_graphql_api_id") or (f"gid://shopify/LineItem/{li['id']}" if li.get("id") else ""),
     } for li in o.get("line_items", [])]
-    return construir_pedido(
+    pedido, lineas = construir_pedido(
         numero=numero_pedido(o.get("name") or str(o.get("order_number", ""))),
         shopify_id=o.get("admin_graphql_api_id") or str(o.get("id")),
         creado=_fecha_local(o["created_at"]),
@@ -140,25 +163,24 @@ def desde_webhook(o: dict) -> tuple[dict, list[dict]]:
         apellidos=dir_.get("last_name") or cli.get("last_name") or "",
         email=o.get("email") or cli.get("email") or "", ciudad=dir_.get("city") or "",
         total=float(o.get("total_price") or 0), lineas=lineas)
+    pedido["direccion"] = _direccion({**dir_, "firstName": dir_.get("first_name"), "lastName": dir_.get("last_name"),
+                                   "provinceCode": dir_.get("province_code"), "countryCode": dir_.get("country_code")})
+    return pedido, lineas
 
 
 def desde_graphql(o: dict) -> tuple[dict, list[dict]]:
     """Pedido tal como lo devuelve la API GraphQL (al importar)."""
     dir_ = o.get("shippingAddress") or {}
-    cli = {}
-    lineas = [{
-        "producto": li["title"], "variante": li.get("variantTitle") or "", "cantidad": li["quantity"],
-        "precio": float(li["originalUnitPriceSet"]["shopMoney"]["amount"]),
-        "atributos": {a["key"]: a["value"] for a in li.get("customAttributes") or [] if not a["key"].startswith("_")},
-        "es_producto": li.get("requiresShipping", True),   # las propinas no requieren envío
-    } for li in o["lineItems"]["nodes"]]
-    return construir_pedido(
+    lineas = [_linea(li) for li in o["lineItems"]["nodes"]]
+    pedido, lineas = construir_pedido(
         numero=numero_pedido(o["name"]), shopify_id=o["id"], creado=_fecha_local(o["createdAt"]),
-        nombre=dir_.get("firstName") or cli.get("firstName") or "",
-        apellidos=dir_.get("lastName") or cli.get("lastName") or "",
+        nombre=dir_.get("firstName") or "",
+        apellidos=dir_.get("lastName") or "",
         email=o.get("email") or "", ciudad=dir_.get("city") or "",
         total=float(o["totalPriceSet"]["shopMoney"]["amount"]), lineas=lineas,
         preparar_antes=_preparar_antes((o.get("fulfillmentOrders") or {}).get("nodes")))
+    pedido["direccion"] = _direccion(dir_)
+    return pedido, lineas
 
 
 def guardar(pedido: dict, lineas: list[dict], origen: str) -> bool:
@@ -184,18 +206,13 @@ query($cursor: String) {
     pageInfo { hasNextPage endCursor }
     nodes {
       id name createdAt cancelledAt email
-      shippingAddress { firstName lastName city }
+      shippingAddress { DIRECCION_CAMPOS }
       totalPriceSet { shopMoney { amount } }
-      lineItems(first: 50) { nodes {
-        title variantTitle quantity
-        originalUnitPriceSet { shopMoney { amount } }
-        requiresShipping
-        customAttributes { key value }
-      } }
+      lineItems(first: 50) { nodes { LINEAS_CAMPOS } }
       fulfillmentOrders(first: 10) { nodes { fulfillBy } }
     }
   }
-}"""
+}""".replace("DIRECCION_CAMPOS", DIRECCION_GQL).replace("LINEAS_CAMPOS", LINEAS_GQL)
 
 
 def importar_abiertos() -> tuple[int, int, int]:
@@ -214,10 +231,14 @@ def importar_abiertos() -> tuple[int, int, int]:
             pedido, lineas = desde_graphql(o)
             if guardar(pedido, lineas, origen="Importado desde Shopify"):
                 nuevos += 1
-            elif _preparar_antes((o.get("fulfillmentOrders") or {}).get("nodes")) and \
-                    db.cambiar_fechas(pedido["id"], pedido["envio_desde"], pedido["envio_hasta"]):
-                db.anotar(pedido["id"], f"Fecha límite puesta como en Shopify: {pedido['envio_hasta']:%d/%m}", "Shopify")
-                actualizados += 1
+            else:
+                db.sincronizar_lineas(pedido["id"], lineas)
+                if pedido["direccion"]:
+                    db.actualizar_pedido(pedido["id"], {"direccion": pedido["direccion"]})
+                if (_preparar_antes((o.get("fulfillmentOrders") or {}).get("nodes")) and
+                        db.cambiar_fechas(pedido["id"], pedido["envio_desde"], pedido["envio_hasta"])):
+                    db.anotar(pedido["id"], f"Fecha límite puesta como en Shopify: {pedido['envio_hasta']:%d/%m}", "Shopify")
+                    actualizados += 1
         if not datos["pageInfo"]["hasNextPage"]:
             return nuevos, vistos, actualizados
         cursor = datos["pageInfo"]["endCursor"]
@@ -230,6 +251,89 @@ def _pendientes(shopify_id: str) -> list[str]:
     d = graphql("""query($id: ID!) { order(id: $id) { fulfillmentOrders(first: 10) { nodes { id status } } } }""",
                 {"id": shopify_id})
     return [f["id"] for f in d["order"]["fulfillmentOrders"]["nodes"] if f["status"] in ("OPEN", "IN_PROGRESS")]
+
+
+def id_pedido(shopify_id: str) -> str:
+    return f"gid://shopify/Order/{shopify_id}" if shopify_id.isdigit() else shopify_id
+
+
+def leer_pedido(shopify_id: str):
+    consulta = """
+      query($id: ID!, $cursor: String) {
+        order(id: $id) {
+          id email cancelledAt displayFinancialStatus displayFulfillmentStatus
+          shippingAddress { DIRECCION_CAMPOS }
+          currentTotalPriceSet { shopMoney { amount currencyCode } }
+          lineItems(first: 100, after: $cursor) {
+            nodes { LINEAS_CAMPOS }
+            pageInfo { endCursor hasNextPage }
+          }
+        }
+      }""".replace("DIRECCION_CAMPOS", DIRECCION_GQL).replace("LINEAS_CAMPOS", LINEAS_GQL)
+    cursor = None
+    lineas = []
+    while True:
+        orden = graphql(consulta, {"id": id_pedido(shopify_id), "cursor": cursor})["order"]
+        if not orden:
+            raise ValueError("Shopify no devolvió el pedido")
+        pagina = orden.pop("lineItems")
+        lineas.extend(l for li in pagina["nodes"] if (l := _linea(li))["es_producto"])
+        if not pagina["pageInfo"]["hasNextPage"]:
+            return orden, lineas
+        cursor = pagina["pageInfo"]["endCursor"]
+
+
+def permisos() -> set[str]:
+    d = graphql("{ currentAppInstallation { accessScopes { handle } } }")
+    return {s["handle"] for s in d["currentAppInstallation"]["accessScopes"]}
+
+
+def actualizar_datos(shopify_id: str, email: str, direccion: dict):
+    r = graphql("""mutation($input: OrderInput!) { orderUpdate(input: $input) {
+        order { id } userErrors { message } } }""",
+        {"input": {"id": id_pedido(shopify_id), "email": email, "shippingAddress": direccion}})
+    _errores(r["orderUpdate"])
+
+
+def buscar_variantes(texto: str) -> list[dict]:
+    r = graphql("""query($q: String!) { productVariants(first: 15, query: $q) {
+        nodes { id displayName sku price image { url(transform: {maxWidth: 160}) } } } }""",
+        {"q": texto})
+    return r["productVariants"]["nodes"]
+
+
+def editar_lineas(shopify_id: str, cantidades: dict[str, int], nuevas: list[dict]) -> dict:
+    inicio = graphql("""mutation($id: ID!) { orderEditBegin(id: $id) {
+        calculatedOrder { id lineItems(first: 250) { nodes { id } } } userErrors { message } } }""",
+        {"id": id_pedido(shopify_id)})["orderEditBegin"]
+    _errores(inicio)
+    calculado = inicio["calculatedOrder"]
+    edicion = calculado["id"]
+    ids = {l["id"].rsplit("/", 1)[-1]: l["id"] for l in calculado["lineItems"]["nodes"]}
+    for gid, cantidad in cantidades.items():
+        calc = ids.get(gid.rsplit("/", 1)[-1])
+        if not calc:
+            raise ValueError("Shopify no permite editar uno de los productos seleccionados.")
+        r = graphql("""mutation($id: ID!, $linea: ID!, $cantidad: Int!) {
+          orderEditSetQuantity(id: $id, lineItemId: $linea, quantity: $cantidad) {
+            userErrors { message } } }""", {"id": edicion, "linea": calc, "cantidad": cantidad})
+        _errores(r["orderEditSetQuantity"])
+    for nueva in nuevas:
+        r = graphql("""mutation($id: ID!, $variante: ID!, $cantidad: Int!, $duplicar: Boolean!) {
+          orderEditAddVariant(id: $id, variantId: $variante, quantity: $cantidad, allowDuplicates: $duplicar) {
+            userErrors { message } } }""", {"id": edicion, "variante": nueva["variante"],
+                                            "cantidad": nueva["cantidad"], "duplicar": True})
+        _errores(r["orderEditAddVariant"])
+    total = graphql("""query($id: ID!) { node(id: $id) { ... on CalculatedOrder {
+      totalPriceSet { shopMoney { amount currencyCode } }
+    } } }""", {"id": edicion})["node"]["totalPriceSet"]["shopMoney"]
+    return {"edicion": edicion, "total": total}
+
+
+def confirmar_edicion(edicion: str):
+    r = graphql("""mutation($id: ID!) { orderEditCommit(id: $id, notifyCustomer: false) {
+        order { id } userErrors { message } } }""", {"id": edicion})
+    _errores(r["orderEditCommit"])
 
 
 def reportar_fase(shopify_id: str, fase: int):

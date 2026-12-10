@@ -10,15 +10,20 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import date
+from html import escape
+from zoneinfo import ZoneInfo
+
+import httpx
 from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, config, correos, db, fases, fechas, meshy, shopify, zoho
+from . import auth, avisos, config, correos, db, expedicion, fases, fechas, meshy, piezas, shopify, zoho
 from .fases import ENVIADO, IMPRIMIENDO, PINTANDO, POR_ENVIAR, POR_IMPRIMIR, REVISAR
 
 log = logging.getLogger("casitu3d")
@@ -31,6 +36,8 @@ async def arranque(_app):
     db.iniciar()
     meshy.iniciar()
     correos.iniciar()
+    avisos.iniciar()
+    expedicion.iniciar()
     # Usuario del taller definido en variables de Railway (PANEL_USUARIO y PANEL_CLAVE_HASH).
     if config.PANEL_USUARIO and config.PANEL_CLAVE_HASH:
         db.crear_usuario(config.PANEL_USUARIO, config.PANEL_NOMBRE, config.PANEL_CLAVE_HASH)
@@ -42,13 +49,26 @@ async def arranque(_app):
         except Exception:
             log.exception("No se pudo sincronizar con Shopify al arrancar")
     tarea = asyncio.create_task(revisar_correo_periodicamente()) if config.CORREOS_CADA_MIN > 0 else None
-    yield
-    if tarea:
-        tarea.cancel()
+    push = asyncio.create_task(revisar_avisos_periodicamente())
+    try:
+        yield
+    finally:
+        push.cancel()
+        if tarea:
+            tarea.cancel()
+
+
+async def revisar_avisos_periodicamente():
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await asyncio.to_thread(avisos.revisar)
+        except Exception:
+            log.exception("Falló la revisión de avisos del taller")
 
 
 async def revisar_correo_periodicamente():
-    """Mira la bandeja de Zoho cada CORREOS_CADA_MIN minutos (150 por defecto) y prepara los borradores.
+    """Mira la bandeja de Zoho cada CORREOS_CADA_MIN minutos y prepara los borradores.
     Mientras espera no consume nada; la primera revisión es a los 5 minutos de arrancar."""
     espera = 5 * 60
     while True:
@@ -71,6 +91,8 @@ async def sin_copias_viejas(request: Request, call_next):
     respuesta = await call_next(request)
     if request.url.path.startswith(("/panel", "/seguimiento")):
         respuesta.headers["Cache-Control"] = "no-cache"
+    if request.url.path.startswith("/api/"):
+        respuesta.headers["Cache-Control"] = "private, no-store"
     return respuesta
 
 
@@ -119,6 +141,54 @@ def yo(u: dict = Depends(socio)):
     return u
 
 
+class Dispositivo(BaseModel):
+    endpoint: str = Field(max_length=1800)
+
+
+class ClavesPush(BaseModel):
+    p256dh: str = Field(pattern=r"^[A-Za-z0-9_-]{87}={0,2}$")
+    auth: str = Field(pattern=r"^[A-Za-z0-9_-]{22}={0,2}$")
+
+
+class Suscripcion(Dispositivo):
+    keys: ClavesPush
+
+
+@app.get("/api/avisos/clave")
+def clave_avisos(_: dict = Depends(socio)):
+    return {"clave": avisos.publica}
+
+
+@app.put("/api/avisos/dispositivo")
+def suscribir_avisos(d: Suscripcion, u: dict = Depends(socio)):
+    try:
+        valido = avisos.valido(d.endpoint)
+    except ValueError:
+        valido = False
+    if not valido:
+        raise HTTPException(422, "Servicio de avisos no compatible")
+    avisos.suscribir(u["usuario"], d.model_dump())
+    return {"ok": True}
+
+
+@app.delete("/api/avisos/dispositivo")
+def quitar_avisos(d: Dispositivo, u: dict = Depends(socio)):
+    avisos.borrar(d.endpoint, u["usuario"])
+    return {"ok": True}
+
+
+@app.post("/api/avisos/prueba")
+def probar_avisos(d: Suscripcion, u: dict = Depends(socio)):
+    if not avisos.suscrito(d.endpoint, u["usuario"]):
+        raise HTTPException(404, "Activa los avisos en este dispositivo primero")
+    try:
+        avisos.enviar(d.model_dump(), "Casi Tú 3D", "Los avisos del taller funcionan en este dispositivo.",
+                     "/panel/tablero.html", "prueba")
+    except Exception as e:
+        raise HTTPException(502, "El navegador no pudo recibir el aviso de prueba") from e
+    return {"ok": True}
+
+
 # --- Pedidos (panel) ------------------------------------------------------
 @app.get("/api/pedidos")
 def pedidos(_: dict = Depends(socio)):
@@ -131,6 +201,7 @@ class Cambio(BaseModel):
     modelo: Literal["generando", "revisar", "aprobado"] | None = None
     nota: str | None = Field(default=None, max_length=2000)
     seguimiento: str | None = Field(default=None, max_length=100)
+    envio_hasta: date | None = None
 
 
 @app.patch("/api/pedidos/{pedido_id}")
@@ -142,6 +213,12 @@ def cambiar_pedido(pedido_id: int, cambio: Cambio, u: dict = Depends(socio)):
     if "modelo" in c and not p["personalizado"]:
         raise HTTPException(400, "Los productos de catálogo tienen un modelo fijo: no se genera ni se cambia")
     notas = []
+    if "envio_hasta" in c:
+        limite = c["envio_hasta"].isoformat()
+        c.update(envio_hasta=limite, envio_desde=min(p["envio_desde"], limite))
+        if limite != p["envio_hasta"]:
+            notas.append(f"Fecha límite del taller actualizada: {limite}")
+            c["limite_manual"] = 1
     if "fase" in c and c["fase"] != p["fase"]:
         if c["fase"] == REVISAR and not p["personalizado"]:
             raise HTTPException(400, "Los pedidos de catálogo no tienen modelo que revisar")
@@ -193,7 +270,9 @@ def sincronizar_shopify(pedido_id: int) -> str:
         return ""
     if not shopify.configurado():
         return "" if p["shopify_enviado"] else "Shopify no está conectado: márcalo como Preparado en Shopify a mano."
-    transportista, numero = db.ajustes()["transportista"], p["seguimiento"]
+    etiqueta = expedicion.obtener(pedido_id)
+    transportista = (etiqueta or {}).get("transportista") or db.ajustes()["transportista"]
+    numero = p["seguimiento"]
     try:
         if not p["shopify_enviado"]:
             avisar = p["fase"] == ENVIADO and bool(numero)
@@ -237,6 +316,232 @@ def reintentar_shopify(pedido_id: int, _: dict = Depends(socio)):
     return db.obtener_pedido(pedido_id)
 
 
+class EstadoProducto(BaseModel):
+    fase: int | None = Field(ge=POR_IMPRIMIR, le=POR_ENVIAR)
+
+
+@app.put("/api/pedidos/{pedido_id}/lineas/{linea_id}/estado")
+def estado_producto(pedido_id: int, linea_id: int, datos: EstadoProducto, u: dict = Depends(socio)):
+    producto = db.cambiar_fase_producto(pedido_id, linea_id, datos.fase)
+    if producto is None:
+        raise HTTPException(404, "Ese producto no está en el pedido")
+    estado = "Sigue la fase del pedido" if datos.fase is None else FASES[datos.fase]
+    db.anotar(pedido_id, f"{producto}: {estado}", u["nombre"])
+    return db.obtener_pedido(pedido_id)
+
+
+def _pedido_existente(pedido_id):
+    p = db.obtener_pedido(pedido_id)
+    if not p:
+        raise HTTPException(404, "Ese pedido no existe")
+    return p
+
+
+def _sincronizar_datos(p):
+    orden, lineas = shopify.leer_pedido(p["shopify_id"])
+    d = shopify._direccion(orden["shippingAddress"] or {})
+    db.sincronizar_lineas(p["id"], lineas, completa=True)
+    total = orden["currentTotalPriceSet"]["shopMoney"]
+    db.actualizar_pedido(p["id"], {
+        "direccion": d, "nombre": d.get("firstName", p["nombre"]), "apellidos": d.get("lastName", ""),
+        "ciudad": d.get("city", ""), "email": orden["email"] or "", "total": float(total["amount"]),
+        "oculto": bool(orden["cancelledAt"]) or p["oculto"],
+        "personalizado": any(l["cantidad"] > 0 and db.es_personalizada(l["producto"], l["atributos"]) for l in lineas),
+    })
+    return db.obtener_pedido(p["id"]), orden
+
+
+@app.get("/api/pedidos/{pedido_id}/detalle")
+def detalle_pedido(pedido_id: int, _: dict = Depends(socio)):
+    p = _pedido_existente(pedido_id)
+    permisos = set()
+    aviso = ""
+    if p["shopify_id"] and shopify.configurado():
+        try:
+            p, orden = _sincronizar_datos(p)
+            p["finanzas"] = orden["displayFinancialStatus"]
+            p["preparacion"] = orden["displayFulfillmentStatus"]
+            permisos = shopify.permisos()
+        except (RuntimeError, ValueError, httpx.HTTPError):
+            aviso = "No se pudo consultar Shopify. Se muestran los datos guardados en el taller."
+    return {"pedido": p, "permisos": sorted(permisos), "envios": expedicion.configurada(),
+            "etiqueta": expedicion.obtener(pedido_id), "aviso": aviso}
+
+
+class DatosPedido(BaseModel):
+    email: str = Field(max_length=254)
+    direccion: dict[str, str] = Field(max_length=10)
+
+
+@app.put("/api/pedidos/{pedido_id}/datos")
+def editar_datos(pedido_id: int, datos: DatosPedido, u: dict = Depends(socio)):
+    p = _pedido_existente(pedido_id)
+    d = {k: v.strip() for k, v in datos.direccion.items()}
+    if not d.keys() <= set(shopify.DIRECCION_CAMPOS) or any(len(v) > 160 for v in d.values()):
+        raise HTTPException(422, "Hay campos de dirección que Shopify no admite")
+    if not all(d.get(k) for k in ("firstName", "address1", "city", "zip", "countryCode")):
+        raise HTTPException(422, "Completa nombre, dirección, ciudad, código postal y país")
+    d["countryCode"] = d["countryCode"].upper()
+    if p["shopify_id"]:
+        if not shopify.configurado():
+            raise HTTPException(409, "Shopify no está conectado")
+        try:
+            shopify.actualizar_datos(p["shopify_id"], datos.email.strip(), d)
+        except (RuntimeError, ValueError, httpx.HTTPError) as e:
+            raise HTTPException(422, str(e)) from e
+    db.actualizar_pedido(pedido_id, {"direccion": d, "nombre": d["firstName"], "apellidos": d.get("lastName", ""),
+                                    "ciudad": d["city"], "email": datos.email.strip()})
+    db.anotar(pedido_id, "Datos del pedido actualizados", u["nombre"])
+    return db.obtener_pedido(pedido_id)
+
+
+@app.get("/api/catalogo/variantes")
+def variantes_catalogo(q: str, _: dict = Depends(socio)):
+    if len(q.strip()) < 2 or len(q) > 70:
+        return []
+    try:
+        return shopify.buscar_variantes(q.strip())
+    except (RuntimeError, ValueError, httpx.HTTPError) as e:
+        raise HTTPException(422, str(e)) from e
+
+
+class VarianteNueva(BaseModel):
+    variante: str = Field(pattern=r"^gid://shopify/ProductVariant/[0-9]+$")
+    cantidad: int = Field(ge=1, le=100)
+
+
+class EdicionLineas(BaseModel):
+    cantidades: dict[int, int] = Field(max_length=50)
+    nuevas: list[VarianteNueva] = Field(default_factory=list, max_length=20)
+
+
+firma_edicion = URLSafeTimedSerializer(config.SECRET_KEY, salt="shopify-edicion")
+
+
+@app.post("/api/pedidos/{pedido_id}/edicion")
+def previsualizar_edicion(pedido_id: int, datos: EdicionLineas, u: dict = Depends(socio)):
+    p = _pedido_existente(pedido_id)
+    if not p["shopify_id"] or not shopify.configurado():
+        raise HTTPException(409, "Este pedido no está conectado a Shopify")
+    lineas = {l["id"]: l for l in p["lineas"]}
+    cantidades = {}
+    for lid, cantidad in datos.cantidades.items():
+        linea = lineas.get(lid)
+        if not linea or not linea["shopify_linea"] or not 0 <= cantidad <= 100:
+            raise HTTPException(422, "Selecciona productos y cantidades válidos")
+        if cantidad != linea["cantidad"]:
+            cantidades[linea["shopify_linea"]] = cantidad
+    if not cantidades and not datos.nuevas:
+        raise HTTPException(422, "Indica algún cambio antes de calcular el total")
+    try:
+        cambio = shopify.editar_lineas(p["shopify_id"], cantidades, [l.model_dump() for l in datos.nuevas])
+    except (RuntimeError, ValueError, httpx.HTTPError) as e:
+        raise HTTPException(422, str(e)) from e
+    return {"total": cambio["total"], "confirmacion": firma_edicion.dumps([pedido_id, u["usuario"], cambio["edicion"]])}
+
+
+class ConfirmacionEdicion(BaseModel):
+    confirmacion: str = Field(max_length=1000)
+
+
+@app.post("/api/pedidos/{pedido_id}/edicion/confirmar")
+def confirmar_edicion(pedido_id: int, datos: ConfirmacionEdicion, u: dict = Depends(socio)):
+    p = _pedido_existente(pedido_id)
+    try:
+        pid, usuario, edicion = firma_edicion.loads(datos.confirmacion, max_age=300)
+    except BadSignature as e:
+        raise HTTPException(409, "La previsualización ha caducado. Vuelve a calcular el total.") from e
+    if (pid, usuario) != (pedido_id, u["usuario"]):
+        raise HTTPException(403, "Confirmación de edición no válida")
+    try:
+        shopify.confirmar_edicion(edicion)
+    except (RuntimeError, ValueError, httpx.HTTPError) as e:
+        raise HTTPException(422, str(e)) from e
+    db.anotar(pedido_id, "Productos del pedido actualizados en Shopify", u["nombre"])
+    try:
+        pedido, _ = _sincronizar_datos(p)
+    except Exception:
+        log.exception("Shopify guardó la edición, pero falló la actualización del pedido %s en el taller", pedido_id)
+        return {"pedido": p, "aviso": "Shopify guardó los cambios. Reabre la ficha para actualizar."}
+    return {"pedido": pedido}
+
+
+class Bulto(BaseModel):
+    gramos: int = Field(ge=10, le=30000)
+    largo: float = Field(ge=1, le=160)
+    ancho: float = Field(ge=1, le=160)
+    alto: float = Field(ge=1, le=160)
+
+
+@app.post("/api/pedidos/{pedido_id}/etiqueta/tarifas")
+def tarifas_etiqueta(pedido_id: int, b: Bulto, u: dict = Depends(socio)):
+    p = _pedido_existente(pedido_id)
+    bulto = {"weight": {"value": f"{b.gramos / 1000:.3f}", "unit": "kg"},
+             "dimensions": {"length": str(b.largo), "width": str(b.ancho), "height": str(b.alto), "unit": "cm"}}
+    try:
+        return expedicion.cotizar(p, bulto, u["usuario"])
+    except (ValueError, httpx.HTTPError) as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.post("/api/pedidos/{pedido_id}/etiqueta")
+def comprar_etiqueta(pedido_id: int, datos: ConfirmacionEdicion, u: dict = Depends(socio)):
+    p = _pedido_existente(pedido_id)
+    try:
+        pid, usuario, bulto, seleccion, entrega = expedicion.firma.loads(datos.confirmacion, max_age=300)
+    except BadSignature as e:
+        raise HTTPException(409, "La tarifa ha caducado. Consulta de nuevo el precio.") from e
+    if (pid, usuario) != (pedido_id, u["usuario"]):
+        raise HTTPException(403, "Confirmación de etiqueta no válida")
+    if p["oculto"] or p["fase"] >= ENVIADO:
+        raise HTTPException(409, "El pedido ya está enviado u oculto")
+    existente = expedicion.obtener(pedido_id)
+    if existente:
+        return existente
+    try:
+        if entrega != expedicion._entrega(p):
+            raise ValueError("La dirección ha cambiado. Consulta de nuevo el precio.")
+        return expedicion.crear(p, bulto, seleccion)
+    except (ValueError, httpx.HTTPError) as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/pedidos/{pedido_id}/etiqueta")
+def imprimir_etiqueta(pedido_id: int, _: dict = Depends(socio)):
+    e = expedicion.obtener(pedido_id)
+    if not e:
+        raise HTTPException(404, "El pedido todavía no tiene etiqueta")
+    try:
+        pdf = expedicion.documento(e["bulto"])
+    except (ValueError, httpx.HTTPError) as ex:
+        raise HTTPException(502, str(ex)) from ex
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="etiqueta-{pedido_id}.pdf"'})
+
+
+@app.get("/api/pedidos/{pedido_id}/albaran", response_class=HTMLResponse)
+def albaran(pedido_id: int, _: dict = Depends(socio)):
+    p = _pedido_existente(pedido_id)
+    d = p["direccion"]
+    receptor = " ".join((p["nombre"], p["apellidos"] or "")).strip()
+    direccion = [d.get("company"), d.get("address1"), d.get("address2"),
+                 " ".join((d.get("zip", ""), d.get("city", p["ciudad"] or ""))).strip(),
+                 d.get("provinceCode"), d.get("countryCode")]
+    lineas = "".join(f"<tr><td>{escape(l['producto'])}<small>{escape(l['variante'])}</small></td>"
+                     f"<td>{l['cantidad']}</td></tr>" for l in p["lineas"])
+    entrega = "<br>".join(escape(x) for x in direccion if x)
+    return f"""<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+    <title>Albarán #{pedido_id} · Casi Tú 3D</title>
+    <style>body{{margin:32px auto;padding:0 20px;max-width:760px;font:16px/1.5 system-ui;color:#17212b}}
+    img{{width:200px}} table{{width:100%;border-collapse:collapse;margin:2em 0}}
+    th,td{{border-bottom:1px solid #bbb;text-align:left;padding:.6em}} small{{display:block}}
+    button{{margin-bottom:20px;padding:8px 14px}} @media print{{button{{display:none}}}}</style>
+    <main><img src="/marca/logo.png" alt="Casi Tú 3D"><h1>Albarán de entrega #{pedido_id}</h1>
+    <p>Fecha del pedido {escape(p['creado'])}</p><p><strong>{escape(receptor)}</strong><br>{entrega}</p>
+    <table><thead><tr><th>Producto</th><th>Cantidad</th></tr></thead><tbody>{lineas}</tbody></table>
+    <button onclick="window.print()">Imprimir albarán</button></main></html>"""
+
+
 # --- Ajustes --------------------------------------------------------------
 class Ajustes(BaseModel):
     plazo_min: int = Field(ge=1, le=90)
@@ -271,8 +576,8 @@ async def webhook_shopify(request: Request, tareas: BackgroundTasks):
         if tema == "orders/create" and not o.get("cancelled_at"):
             pedido, lineas = shopify.desde_webhook(o)
             shopify.aplicar_fecha_shopify(pedido, shopify.consultar_preparar_antes(pedido["shopify_id"]))
-            if shopify.guardar(pedido, lineas, origen="Pedido recibido de Shopify") and pedido["personalizado"]:
-                tareas.add_task(bocetos_automaticos, pedido["id"])
+            if shopify.guardar(pedido, lineas, origen="Pedido recibido de Shopify"):
+                tareas.add_task(actualizar_pedido_nuevo, pedido["id"])
         elif tema == "orders/cancelled":
             shopify.marcar_cancelado(o)
     except Exception:
@@ -299,6 +604,19 @@ def importar_shopify(_: dict = Depends(socio)):
 
 
 # --- Meshy: boceto, cambios y modelo 3D ---------------------------------------
+def actualizar_pedido_nuevo(pedido_id: int):
+    p = db.obtener_pedido(pedido_id)
+    if not p:
+        return
+    if shopify.configurado() and p["shopify_id"]:
+        try:
+            _sincronizar_datos(p)
+        except Exception:
+            log.exception("No se pudieron cargar las imágenes del pedido Shopify %s", pedido_id)
+    if p["personalizado"]:
+        bocetos_automaticos(pedido_id)
+
+
 def bocetos_automaticos(pedido_id: int):
     """Al entrar un pedido personalizado, Meshy empieza el boceto de cada figura con foto."""
     if not (meshy.configurado() and config.MESHY_AUTO):
@@ -381,9 +699,9 @@ class PeticionCambio(BaseModel):
 
 @app.post("/api/pedidos/{pedido_id}/lineas/{linea_id}/cambio")
 def cambio_boceto(pedido_id: int, linea_id: int, pc: PeticionCambio, u: dict = Depends(socio)):
-    _linea_personalizada(pedido_id, linea_id)
+    _, l = _linea_personalizada(pedido_id, linea_id)
     m = _modelo_permitido(pc, meshy.MODELOS_IMAGEN)
-    return _meshy(lambda: meshy.pedir_cambio(pedido_id, linea_id, pc.instrucciones.strip(), m), pedido_id,
+    return _meshy(lambda: meshy.pedir_cambio(pedido_id, linea_id, pc.instrucciones.strip(), m, producto=l["producto"]), pedido_id,
                   f"Cambio pedido al boceto: {pc.instrucciones.strip()}", u["nombre"])
 
 
@@ -393,6 +711,37 @@ def modelo3d(pedido_id: int, linea_id: int, op: OpcionesMeshy | None = None, u: 
     m = _modelo_permitido(op, meshy.MODELOS_3D)
     return _meshy(lambda: meshy.crear_modelo(pedido_id, linea_id, m), pedido_id,
                   f"Boceto aprobado: Meshy crea el modelo 3D de {l['producto']}", u["nombre"])
+
+
+class Cuello(BaseModel):
+    x: float = Field(gt=0, lt=1)
+    altura: float = Field(gt=0.15, lt=0.9)
+
+
+class CorteFigura(BaseModel):
+    cuellos: list[Cuello] = Field(min_length=1, max_length=2)
+    altura_mm: float = Field(ge=50, le=350)
+    diametro_mm: float = Field(ge=2.5, le=14)
+    holgura_mm: float = Field(ge=0.1, le=0.8)
+    profundidad_mm: float = Field(ge=2, le=12)
+
+
+@app.post("/api/modelos/{mid}/piezas")
+def piezas_modelo(mid: int, datos: CorteFigura, _: dict = Depends(socio)):
+    m = meshy.obtener(mid)
+    if not m or m["estado"] != "SUCCEEDED" or m["tipo"] != "modelo" or not m["archivo"]:
+        raise HTTPException(404, "Todavía no hay modelo 3D listo para este producto")
+    p = _pedido_existente(m["pedido_id"])
+    l = next((l for l in p["lineas"] if l["id"] == m["linea_id"]), None)
+    if not l or len(datos.cuellos) != meshy.cuellos_para(l["producto"]):
+        raise HTTPException(422, "Marca un cuello por cada figura del producto")
+    try:
+        archivo = piezas.preparar(meshy.CARPETA / m["archivo"], [(c.x, c.altura) for c in datos.cuellos],
+                                   datos.altura_mm, datos.diametro_mm, datos.holgura_mm, datos.profundidad_mm)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return Response(archivo, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="pedido-{p["id"]}-piezas-{mid}.zip"'})
 
 
 @app.get("/api/modelos/{mid}/{cual}")
@@ -587,6 +936,11 @@ def salud():
 @app.get("/")
 def inicio():
     return RedirectResponse("/panel/")
+
+
+@app.get("/panel/manifiesto.webmanifest")
+def manifiesto_panel():
+    return FileResponse(ESTATICOS / "panel" / "manifiesto.webmanifest", media_type="application/manifest+json")
 
 
 app.mount("/marca", StaticFiles(directory=ESTATICOS / "marca"), name="marca")

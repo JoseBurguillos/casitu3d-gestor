@@ -53,8 +53,7 @@ the LAST reference image (a figure made by our workshop). Style rules:
 
 PARECIDO = """
 The first {n} image(s) are photos sent by the customer. Keep their identity: face shape, hairstyle and hair \
-color, skin tone, facial hair, glasses, clothing, accessories, pose and any objects they hold. If several \
-people appear, include all of them together on the same base, side by side like in the style reference."""
+color, skin tone, facial hair, glasses, clothing, accessories, pose and any objects they hold."""
 
 INSTRUCCIONES = """
 Customer instructions (in Spanish, follow them; if they ask for a name or phrase on the base, write it on a \
@@ -74,6 +73,26 @@ def tipo_figura(producto: str) -> str:
     return "persona"
 
 
+def cuellos_para(producto: str) -> int:
+    if "familia" in producto.lower() and "pareja" not in producto.lower():
+        return 0
+    return 2 if "pareja" in producto.lower() else 1
+
+
+def prompt_encaje(producto: str) -> str:
+    cuellos = cuellos_para(producto)
+    if not cuellos:
+        return "\nShow all the requested family members side by side on one base."
+    composicion = ("Show exactly TWO figures, side by side on a shared base; leave a clean visible gap between "
+                   "their heads and necks, with both necks visible from the front."
+                   if cuellos == 2 else "Show exactly ONE subject in the reference render.")
+    return ("\n" + composicion + " Industrial 3D-print reference, straight-on and level, no foreshortening. "
+            "Keep each head attached to its own body through a visible, solid, straight, wide neck with enough "
+            "material above and below a horizontal neck cut. Leave hair, hands, collars and accessories clear of "
+            "the neck seam. The workshop will cut each head at the neck and add a coaxial peg and clearance socket. "
+            "Keep the model assembled and aligned. Do not show detached pieces, holes, pegs or an exploded view.")
+
+
 def _atributo(atributos: dict, empieza: str) -> str:
     return next((str(v).strip() for k, v in atributos.items() if k.lower().startswith(empieza)), "")
 
@@ -82,11 +101,14 @@ def prompt_boceto(producto: str, atributos: dict, n_fotos: int) -> str:
     color = _atributo(atributos, "color de la base")
     base = f" in {color} color" if color else ""
     estilo = ESTILO_MASCOTA if tipo_figura(producto) == "mascota" else ESTILO_PERSONA
-    texto = estilo.format(base=base) + PARECIDO.format(n=n_fotos)
+    render = estilo.format(base=base)
+    if cuellos_para(producto) != 1:
+        render = render.replace("of a custom collectible vinyl figure", "of custom collectible vinyl figures")
+    texto = render + PARECIDO.format(n=n_fotos)
     instr = _atributo(atributos, "instrucc")
     if instr:
         texto += INSTRUCCIONES.format(texto=instr[:900])
-    return texto
+    return texto + prompt_encaje(producto)
 
 
 def fotos_cliente(linea: dict) -> list[str]:
@@ -206,13 +228,14 @@ def generar_boceto(pedido_id: int, linea: dict, ai_model: str | None = None) -> 
     return _insertar(pedido_id, linea["id"], "boceto", r["result"], ai_model=ai_model)
 
 
-def pedir_cambio(pedido_id: int, linea_id: int, instrucciones: str, ai_model: str | None = None) -> int:
+def pedir_cambio(pedido_id: int, linea_id: int, instrucciones: str, ai_model: str | None = None,
+                 *, producto: str = "") -> int:
     ai_model = ai_model or config.MESHY_MODELO_IMAGEN
     base = ultimo_boceto(pedido_id, linea_id)
     if not base:
         raise ValueError("Todavía no hay un boceto terminado sobre el que pedir cambios")
     r = _pedir("POST", f"{BASE}/v1/image-to-image", json={
-        "ai_model": ai_model, "prompt": CAMBIO.format(texto=instrucciones),
+        "ai_model": ai_model, "prompt": CAMBIO.format(texto=instrucciones) + prompt_encaje(producto),
         "input_task_id": base["meshy_id"]})
     return _insertar(pedido_id, linea_id, "boceto", r["result"], instrucciones, base["id"], ai_model)
 

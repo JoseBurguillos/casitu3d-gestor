@@ -162,9 +162,14 @@ def formulario_shopify(texto: str) -> dict | None:
 def sincronizar() -> int:
     if not zoho.configurado():
         return 0
-    propias = {d.lower() for d in zoho.cuenta()["direcciones"]}
+    cuenta = zoho.cuenta()
+    propias = {d.lower() for d in cuenta["direcciones"]}
+    with db.conectar() as con:
+        conocidos = {r["externo_id"] for r in con.execute("SELECT externo_id FROM correos WHERE origen='zoho'")}
     nuevos = 0
     for m in zoho.listar(30):
+        if str(m["messageId"]) in conocidos:
+            continue
         remitente = html.unescape(m.get("fromAddress") or "").strip()
         if remitente.lower() in propias:
             continue                                   # correos que enviamos nosotros
@@ -177,7 +182,7 @@ def sincronizar() -> int:
                 texto = f"Número de pedido indicado: {fs['pedido']}\n" + texto
         recibido = datetime.fromtimestamp(int(m.get("receivedTime", 0)) / 1000).isoformat(timespec="minutes")
         destinatarios = html.unescape(m.get("toAddress") or "").lower()
-        para = next((d for d in propias if d in destinatarios and d != zoho.cuenta()["principal"]), zoho.cuenta()["principal"])
+        para = next((d for d in propias if d in destinatarios and d != cuenta["principal"]), cuenta["principal"])
         texto, historial = separar_cita(texto)
         cid = guardar({"origen": "zoho", "externo_id": str(m["messageId"]), "carpeta_id": str(m["folderId"]),
                        "de": remitente, "de_nombre": nombre, "para": para,

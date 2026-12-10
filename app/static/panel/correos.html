@@ -7,6 +7,10 @@
 <title>Casi Tú 3D — Correos</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="manifest" href="/panel/manifiesto.webmanifest">
+<meta name="theme-color" content="#18212b">
+<link rel="icon" href="/marca/icono-192.png">
+<link rel="apple-touch-icon" href="/marca/icono-192.png">
 <link rel="stylesheet" href="app.css">
 <style>
 .aviso{max-width:980px;padding:14px 16px;border-radius:10px;background:var(--soon-bg);color:#7A3E00;font-size:13.5px;margin:0 0 18px}
@@ -69,6 +73,8 @@
     </div>
   </main>
 </div>
+<script src="pwa.js"></script>
+<script src="taller.js"></script>
 <script src="app.js"></script>
 <script>
 const CAT = {estado_pedido:'Dónde está mi pedido', plazos:'Plazos', cambio_diseno:'Cambio de diseño', cancelacion:'Cancelación',
@@ -184,7 +190,10 @@ document.getElementById('traer').onclick = async e => {
   catch (ex) { toast(ex.message, 6000); }
   b.disabled = false; b.textContent = 'Comprobar correo nuevo';
 };
-document.addEventListener('DOMContentLoaded', () => cargarCorreos().catch(e => toast(e.message)));
+document.addEventListener('DOMContentLoaded', () => cargarCorreos().then(() => {
+  const id = Number(new URLSearchParams(location.search).get('correo'));
+  if (id && correos.some(c => c.id === id)) { vista = 'todos'; return abrirCorreo(id); }
+}).catch(e => toast(e.message)));
 </script>
 </body>
 </html>

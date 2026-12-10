@@ -7,13 +7,17 @@
 <title>Casi Tú 3D — Entrar</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="manifest" href="/panel/manifiesto.webmanifest">
+<meta name="theme-color" content="#18212b">
+<link rel="icon" href="/marca/icono-192.png">
+<link rel="apple-touch-icon" href="/marca/icono-192.png">
 <link rel="stylesheet" href="app.css">
 <style>
 .login{display:grid;grid-template-columns:1.1fr 1fr;min-height:100vh}
 .show{position:relative;background:radial-gradient(ellipse 55% 35% at 50% 70%,rgba(45,91,255,.32),transparent 70%),linear-gradient(160deg,#18212B,#22303F);color:#fff;overflow:hidden;perspective:900px;cursor:grab;touch-action:none;user-select:none}
 .show:active{cursor:grabbing}
 .show .brand{position:absolute;top:32px;left:36px;padding:0;color:#fff}
-.show .brand-mark{box-shadow:inset 0 0 0 7px #1B2531}
+
 .show .fig{top:52%}
 .show .floor{bottom:0;width:760px;margin-left:-380px;height:380px}
 .big{position:absolute;left:36px;right:36px;bottom:36px;margin:0;font-family:var(--f-display);font-weight:800;font-size:clamp(34px,4.4vw,58px);line-height:.98;letter-spacing:-.03em;max-width:12ch}
@@ -40,7 +44,7 @@ label.lbl{display:block;font-weight:600;font-size:13px;margin:0 0 8px}
 <body data-page="login" class="dots">
 <div class="login">
   <section class="show" id="stage" aria-hidden="true">
-    <div class="brand"><span class="brand-mark"></span>Casi Tú 3D</div>
+    <div class="brand"><img class="brand-logo" src="/marca/logo.png" alt="Casi Tú 3D"></div>
     <div class="floor"></div>
     <div class="fig" id="fig"></div>
     <p class="big">Cada figura, <span>a tiempo</span>.</p>
@@ -63,9 +67,16 @@ label.lbl{display:block;font-weight:600;font-size:13px;margin:0 0 8px}
     </form>
   </section>
 </div>
+<script src="pwa.js"></script>
+<script src="taller.js"></script>
 <script src="app.js"></script>
 <script>
-api('/api/yo').then(() => location.replace('tablero.html')).catch(() => {});
+function entrarAlPanel() {
+  const vuelta = sessionStorage.getItem('vuelta') || '';
+  sessionStorage.removeItem('vuelta');
+  location.replace(/^\/panel\/(tablero|pendientes|calendario|correos)\.html(?:\?|$)/.test(vuelta) ? vuelta : 'tablero.html');
+}
+api('/api/yo').then(entrarAlPanel).catch(() => {});
 figura({color:'#2D5BFF', pelo:'#2B1D14'}, 'fig', 'stage');
 document.getElementById('fig').style.scale = innerWidth > 1200 ? '1.5' : '1.15';
 
@@ -80,7 +91,7 @@ f.onsubmit = async e => {
   e.preventDefault(); btn.disabled = true; btn.textContent = 'Entrando…';
   try {
     await api('/api/login', {method:'POST', body: JSON.stringify({usuario: document.getElementById('usuario').value, clave: clave.value, recordar: document.getElementById('rec').checked})});
-    location.href = 'tablero.html';
+    entrarAlPanel();
   } catch (ex) {
     err.textContent = ex.message; clave.select();
     campos.forEach(c => { c.classList.add('bad'); c.classList.remove('shake'); void c.offsetWidth; c.classList.add('shake'); });

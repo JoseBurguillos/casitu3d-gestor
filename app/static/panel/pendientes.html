@@ -7,6 +7,10 @@
 <title>Casi Tú 3D — Pendientes</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="manifest" href="/panel/manifiesto.webmanifest">
+<meta name="theme-color" content="#18212b">
+<link rel="icon" href="/marca/icono-192.png">
+<link rel="apple-touch-icon" href="/marca/icono-192.png">
 <link rel="stylesheet" href="app.css">
 <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
 <style>
@@ -43,6 +47,8 @@
     <p class="done-note" id="done"></p>
   </main>
 </div>
+<script src="pwa.js"></script>
+<script src="taller.js"></script>
 <script src="app.js"></script>
 <script>
 let busqueda = '';
@@ -74,7 +80,7 @@ function fila(p){
   const pl = plazo(p), d = fechaDe(p.limite);
   return `<article class="ticket" tabindex="0" data-id="${p.id}" style="--u:${pl.u}">
     <div class="day"><b>${d.getDate()}</b><small>${MESES[d.getMonth()]}</small></div>
-    <div class="who"><h3>${esc(p.cliente)} <span class="num">#${p.id}</span></h3><p><strong>${pl.txt}</strong>, ${esc(p.producto)}</p><p class="pedido-el">Pedido el ${fecha(p.creado)}</p></div>
+    <div class="who">${miniaturasPedido(p)}<h3>${esc(p.cliente)} <span class="num">#${p.id}</span></h3><p><strong>${pl.txt}</strong>, ${esc(p.producto)}</p><p class="pedido-el">Pedido el ${fecha(p.creado)}</p></div>
     <span class="phase-pill" style="--pc:${FASES[p.fase].c}"><i></i>${FASES[p.fase].n}</span>
     ${botonAccion(p)}
   </article>`;

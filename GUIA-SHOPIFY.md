@@ -44,3 +44,9 @@ Los pedidos nuevos entran solos mediante un aviso (webhook). Shopify necesita un
 python -m app.shopify webhooks https://panel.casitu3d.com/webhooks/shopify
 ```
 Mientras tanto, el botón **Traer pedidos de Shopify** hace lo mismo a mano.
+
+## Edición de pedidos desde el taller
+
+La versión de la app de Shopify debe tener `write_orders` para cambiar correo y dirección, `read_order_edits` y `write_order_edits` para calcular y confirmar cantidades, y `read_products` para buscar variantes del catálogo. Conserva los permisos de lectura y preparación ya instalados. Publica la versión en el Dev Dashboard y aprueba el acceso en la tienda con la cuenta propietaria de la app. El gestor usa un token temporal y detecta los permisos concedidos. Si aún conserva el token anterior, reinicia el servicio en Railway.
+
+La vista previa de productos muestra el nuevo total antes de confirmar. Shopify conserva el control del cobro o del reembolso pendiente y aplica sus reglas a los pedidos que se pueden editar.

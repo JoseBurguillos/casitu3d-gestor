@@ -15,7 +15,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 .app{display:grid;grid-template-columns:232px 1fr;min-height:100vh}
 .side{background:var(--surface);border-right:1px solid var(--line);padding:26px 14px;display:flex;flex-direction:column;gap:2px;position:sticky;top:0;height:100vh}
 .brand{display:flex;align-items:center;gap:10px;padding:0 10px 26px;font-family:var(--f-display);font-weight:800;font-size:19px;letter-spacing:-.01em}
-.brand-mark{width:26px;height:26px;border-radius:50%;background:conic-gradient(from 200deg,#7C3AED,var(--accent),#D6336C,#D97706,#12805C,#7C3AED);box-shadow:inset 0 0 0 7px var(--surface)}
+.brand-logo{display:block;width:min(180px,100%);height:auto}
+.show .brand-logo{width:200px}
 .nav a{display:flex;justify-content:space-between;align-items:center;padding:9px 10px;border-radius:7px;color:var(--ink);text-decoration:none;font-size:14px}
 .nav a small{color:var(--faint);font-size:11.5px}
 .nav a:hover{background:var(--plate)}
@@ -195,3 +196,44 @@ a.linkbtn{text-decoration:none}
 .muted{color:var(--muted);margin:0;font-size:13px}
 a.btn{text-decoration:none;display:inline-flex;align-items:center}
 @media (max-width:900px){.meshy-cols{grid-template-columns:1fr 1fr}.chat{flex-direction:column}}
+
+/* Gestión visual de pedidos, expedición y preparación de piezas */
+.fotos-producto{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0}
+.foto-producto{width:48px;height:48px;display:block;flex:none;object-fit:cover;border-radius:8px;
+  background:var(--plate);border:1px solid var(--line)}
+.producto-con-foto{display:flex;align-items:center;gap:10px}
+.ficha-acciones{display:flex;align-items:end;gap:10px;flex-wrap:wrap}
+.plazo-editar,.estado-producto{display:grid;gap:4px;color:var(--muted);font-size:13px;font-weight:600}
+.plazo-editar{margin-inline-start:auto}
+.estado-producto{margin:8px 0}
+#pwa-opciones{display:grid;gap:6px;justify-items:start}
+#pwa-mensaje{max-width:180px;color:var(--muted)}
+.modal-taller{width:min(720px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;
+  color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:24px;
+  box-shadow:0 20px 70px #0004}
+.modal-taller::backdrop{background:#12192799}
+.modal-taller>header{display:flex;align-items:center;gap:12px;justify-content:space-between;margin-bottom:16px}
+.modal-taller h2{margin:0;font-size:clamp(20px,5vw,28px)}
+.gestor-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
+.gestor-tabs button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--accent-bg)}
+.gestor-form{display:grid;gap:12px;margin:14px 0}
+.gestor-form label{display:grid;gap:5px;font-weight:600;color:var(--ink);font-size:14px}
+.gestor-form>button{justify-self:start}
+.gestor-grid{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr));border:0;margin:0;padding:0}
+.gestor-grid input{min-width:0;width:100%}
+.gestor-form .gestor-producto,.tarifa{display:flex;gap:10px;align-items:center;padding:8px 2px;border-bottom:1px solid var(--line)}
+.gestor-producto span,.gestor-producto label,.tarifa div{flex:1}
+.gestor-producto small{display:block;color:var(--muted)}
+.gestor-producto input{max-width:88px}
+.busca-catalogo{display:flex;gap:8px;align-items:end}
+.busca-catalogo label{flex:1}
+#resultados-catalogo{display:flex;gap:6px;flex-wrap:wrap}
+.gestor-estado:empty,.gestor-aviso:empty{display:none}
+#gestor-etiquetas{margin-top:16px}
+.visor-corte{width:100%;height:min(52vh,500px);background:#263545;border-radius:12px;margin-top:12px}
+.marca-corte{background:var(--accent);border:2px solid white;color:white;width:30px;height:30px;border-radius:50%;
+  font-weight:700;pointer-events:none}
+@media (max-width:600px){
+  .modal-taller{padding:16px}.ficha-acciones>*{flex:1}.plazo-editar{margin:0}
+  .gestor-tabs .btn{flex-grow:1}.gestor-producto input{max-width:74px}
+}

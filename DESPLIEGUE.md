@@ -40,3 +40,15 @@ Desde entonces, cada vez que haya cambios basta con `git push` y Railway se actu
 ## 4. Dominios propios (cuando queráis)
 En Railway → *Settings → Networking → Custom Domain*: añadir `panel.casitu3d.com` y `seguimiento.casitu3d.com`.
 Railway os dará un registro **CNAME** para cada uno; se añade en el proveedor donde tenéis el dominio casitu3d.
+
+## Avisos móviles
+
+La suscripción se activa en cada dispositivo desde el menú del taller. En iPhone, abre el panel en Safari y usa Compartir → Añadir a pantalla de inicio. Después abre el icono y pulsa Activar avisos. El botón Enviar aviso de prueba comprueba la entrega en ese dispositivo.
+
+Los avisos de inactividad se activan al pasar tres días naturales en la misma fase. Puedes ajustar el plazo con `AVISO_SIN_MOVIMIENTO_DIAS`. El valor predeterminado de `CORREOS_CADA_MIN` es 5. El volumen persistente con la base del gestor conserva las suscripciones y la clave de firma.
+
+## Etiquetas de envío y albaranes
+
+Los albaranes se imprimen desde cada pedido. Para consultar tarifas y comprar una etiqueta de un bulto, configura una integración API de Sendcloud y las variables `SENDCLOUD_PUBLIC_KEY`, `SENDCLOUD_SECRET_KEY` y `SENDCLOUD_REMITENTE` en Railway. El remitente es un JSON con `name`, `address_line_1`, `postal_code`, `city` y `country_code`. Añade el número de calle en `house_number` si lo requiere el transportista. Debe haber un transportista activo con precios disponibles y un método de pago en Sendcloud.
+
+El gestor muestra las opciones con precio para el bulto y pide confirmación antes de comprar. Los servicios que requieren punto de recogida o documentación aduanera se excluyen. La etiqueta PDF y el seguimiento se guardan en la ficha. Marcad el pedido como enviado al entregar el paquete al transportista.

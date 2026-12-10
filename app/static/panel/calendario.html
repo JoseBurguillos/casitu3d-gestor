@@ -7,6 +7,10 @@
 <title>Casi Tú 3D — Calendario</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="manifest" href="/panel/manifiesto.webmanifest">
+<meta name="theme-color" content="#18212b">
+<link rel="icon" href="/marca/icono-192.png">
+<link rel="apple-touch-icon" href="/marca/icono-192.png">
 <link rel="stylesheet" href="app.css">
 <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
 <style>
@@ -55,6 +59,8 @@
     <div class="grid" id="grid"></div>
   </main>
 </div>
+<script src="pwa.js"></script>
+<script src="taller.js"></script>
 <script src="app.js"></script>
 <script>
 let vista = new Date(HOY.getFullYear(), HOY.getMonth(), 1), expandido = null;

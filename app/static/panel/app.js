@@ -19,9 +19,13 @@ let pedidos = [], yo = null;
 // --- Servidor -------------------------------------------------------------
 async function api(url, opciones = {}){
   const r = await fetch(url, {headers:{'Content-Type':'application/json'}, credentials:'same-origin', ...opciones});
-  if (r.status === 401 && document.body.dataset.page !== 'login'){ location.replace('index.html'); throw new Error('Sin sesión'); }
+  if (r.status === 401 && document.body.dataset.page !== 'login') {
+    sessionStorage.setItem('vuelta', location.pathname + location.search);
+    location.replace('index.html');
+    throw new Error('Sin sesión');
+  }
   const datos = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(datos.detail || 'Algo ha fallado. Inténtalo de nuevo.');
+  if (!r.ok) throw new Error(typeof datos.detail === 'string' ? datos.detail : 'Revisa los datos e inténtalo de nuevo.');
   return datos;
 }
 // Adapta un pedido del servidor a lo que usan las páginas.
@@ -53,7 +57,12 @@ async function guardarCambio(id, cambios, mensaje){
     if (p.aviso) toast(p.aviso, 7000); else if (mensaje) toast(mensaje(p));
   } catch (e) { toast(e.message); window.renderPagina?.(); }
 }
-async function cerrarSesion(){ await api('/api/logout', {method:'POST'}).catch(()=>{}); location.href = 'index.html'; }
+async function cerrarSesion(){
+  await quitarAvisosLocales().catch(() => {});
+  await api('/api/logout', {method:'POST'}).catch(()=>{});
+  sessionStorage.removeItem('vuelta');
+  location.href = 'index.html';
+}
 
 // --- Utilidades -----------------------------------------------------------
 const get = id => pedidos.find(p => p.id === +id);
@@ -129,7 +138,7 @@ function pintarMenu(){
   const hoy = activos().filter(p => dias(p.limite) <= 0).length;
   const L = (href,k,txt,extra='') => `<a href="${href}" ${pag===k?'aria-current="page"':''}>${txt}${extra?`<small>${extra}</small>`:''}</a>`;
   side.innerHTML = `
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Casi Tú 3D</div>
+    <div class="brand"><img class="brand-logo" src="/marca/logo.png" alt="Casi Tú 3D"></div>
     <nav class="nav">
       ${L('tablero.html','tablero','Tablero', revisar ? `${revisar} por revisar` : '')}
       ${L('pendientes.html','pendientes','Pendientes', String(activos().length))}
@@ -139,8 +148,10 @@ function pintarMenu(){
     <div class="side-foot">
       ${yo ? `<span>Hola, ${esc(yo.nombre)}</span>` : ''}
       <a class="linkbtn" href="/seguimiento" target="_blank" rel="noopener">Ver página de seguimiento</a>
+      <div id="pwa-opciones"></div>
       <button class="linkbtn" onclick="cerrarSesion()">Cerrar sesión</button>
     </div>`;
+  controlesPwa().catch(() => {});
 }
 
 // --- Ficha del pedido -----------------------------------------------------
@@ -155,7 +166,8 @@ function montarFicha(){
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && abierto) cerrar(); });
 }
 function abrir(id){
-  abierto = +id; ficha(get(id));
+  const pedido = get(id); if (!pedido) return;
+  abierto = +id; ficha(pedido);
   const s = document.getElementById('sheet'); s.classList.add('on'); s.setAttribute('aria-hidden','false');
   document.getElementById('scrim').classList.add('on'); s.querySelector('.x').focus();
 }
@@ -172,11 +184,16 @@ function ficha(p){
   document.getElementById('sheet-in').innerHTML = `
     <div class="sheet-top"><span>Pedido #${p.id}</span><button class="x" aria-label="Cerrar ficha">×</button></div>
     <div class="row">
-      <div><h2>${esc(p.cliente)}</h2><p class="sum">Pedido el ${fechaL(p.creado)}, ${euros(p.precio)} pagado</p></div>
+      <div><h2>${esc(p.cliente)}</h2><p class="sum">Pedido el ${fechaL(p.creado)}, ${euros(p.precio)}</p></div>
       <div class="due" style="--u:${pl.u};--ub:${pl.ub}"><strong>${dueTxt}</strong><span>Fecha límite de envío: ${fechaL(p.limite)}</span></div>
     </div>
     <div class="phases" role="group" aria-label="Cambiar fase">
       ${FASES.map((f,i)=>`<button data-fase="${i}" class="${i<p.fase?'done':i===p.fase?'now':''}" aria-pressed="${i===p.fase}" ${i===0&&!p.custom?'disabled':''}><i></i>${f.n}</button>`).join('')}
+    </div>
+    <div class="ficha-acciones">
+      <button class="btn btn-accent" id="gestionar">Editar pedido</button>
+      <button class="btn" id="expedicion">Expedición y albarán</button>
+      <label class="plazo-editar">Fecha límite del taller <input class="campo" type="date" id="fecha-limite" value="${esc(p.limite)}"></label>
     </div>
     ${p.custom ? `
     <section class="panel meshy-panel">
@@ -212,6 +229,11 @@ function ficha(p){
 
   const s = document.getElementById('sheet-in');
   s.querySelector('.x').onclick = cerrar;
+  s.querySelector('#gestionar').onclick = () => fichaGestion(p.id);
+  s.querySelector('#expedicion').onclick = () => fichaGestion(p.id,'enviar');
+  s.querySelector('#fecha-limite').onchange = e => {
+    if (e.target.value) guardarCambio(p.id, {envio_hasta:e.target.value}, () => 'Fecha límite guardada');
+  };
   s.querySelectorAll('.phases button').forEach(b => b.onclick = () => mover(p.id, +b.dataset.fase));
   const ap = document.getElementById('aprobar'); if (ap) ap.onclick = () => mover(p.id, 1);
   if (p.custom) cargarModelos(p.id);
@@ -222,14 +244,41 @@ function ficha(p){
 
 // Una línea del pedido con lo que rellenó el cliente: fotos, instrucciones, color de la base…
 const esUrl = v => /^https?:\/\//.test(String(v));
+const fotosDeCliente = l => Object.entries(l.atributos || {}).filter(([,v]) => esUrl(v) && String(v).includes('/uploads/'));
+function miniatura(l){
+  const fotos = fotosDeCliente(l);
+  const origen = l.personalizada ? (fotos.find(([k]) => /^foto principal/i.test(k)) || fotos[0])?.[1] : l.imagen;
+  return esUrl(origen) ? '<img class="foto-producto" src="' + esc(origen) + '" alt="' + esc(l.producto)
+    + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '';
+}
+function miniaturasPedido(p){
+  const fotos = p.lineas.slice(0,4).map(miniatura).filter(Boolean);
+  return fotos.length ? '<div class="fotos-producto">' + fotos.join('') + '</div>' : '';
+}
+
+async function cambiarFaseLinea(pid, lid, valor) {
+  try {
+    const p = await api('/api/pedidos/' + pid + '/lineas/' + lid + '/estado',{method:'PUT',
+      body:JSON.stringify({fase:valor === '' ? null : Number(valor)})});
+    _ponerPedido(p);
+    toast('Estado del producto guardado');
+  } catch(e) { toast(e.message); if (abierto === pid) ficha(get(pid)); }
+}
+
 function linea(l, pid){
   const at = Object.entries(l.atributos || {});
   const fotos = at.filter(([,v]) => esUrl(v)), otros = at.filter(([,v]) => !esUrl(v));
   const instr = otros.find(([k]) => /instrucc/i.test(k));
   return `<div class="linea">
-    <div class="item"><div>${l.cantidad > 1 ? l.cantidad+' × ' : ''}${esc(l.producto)}<small>${esc(l.variante || 'Sin variante')}</small></div><div>${euros(l.precio)}</div></div>
+    <div class="item"><div class="producto-con-foto">${miniatura(l)}<span>${l.cantidad > 1 ? l.cantidad+' × ' : ''}${esc(l.producto)}<small>${esc(l.variante || 'Sin variante')}</small></span></div><div>${euros(l.precio)}</div></div>
     ${fotos.length ? `<div class="fotos">${fotos.map(([k,v]) => `<a href="${esc(v)}" target="_blank" rel="noopener" title="${esc(k)}"><img src="${esc(v)}" alt="${esc(k)}" loading="lazy"><span>${esc(k)}</span></a>`).join('')}</div>` : ''}
     ${l.personalizada ? '' : '<span class="modelo-fijo">Modelo fijo de catálogo: no se genera</span>'}
+    <label class="estado-producto">Estado en el taller
+      <select class="campo" onchange="cambiarFaseLinea(${pid},${l.id},this.value)">
+        <option value="">Sigue la fase del pedido</option>
+        ${FASES.slice(1,5).map((fase,i) => '<option value="' + (i+1) + '" ' + (l.fase_producto === i+1 ? 'selected' : '') + '>' + fase.n + '</option>').join('')}
+      </select>
+    </label>
     ${l.lleva_caja ? `<label class="caja ${l.caja_hecha ? 'ok' : ''}"><input type="checkbox" ${l.caja_hecha ? 'checked' : ''} onchange="marcarCaja(${pid}, ${l.id}, this.checked)"> Caja hecha</label>` : ''}
     ${instr ? `<p class="instr">${esc(instr[1])}</p>` : ''}
     ${otros.filter(x => x !== instr).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
@@ -261,8 +310,9 @@ async function cargarModelos(pid){
   } catch (e) { caja.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
 }
 function bloqueMeshy(p, l, ms){
-  const at = Object.entries(l.atributos || {});
-  const foto = at.find(([k,v]) => /^foto principal/i.test(k) && esUrl(v)) || at.find(([,v]) => esUrl(v));
+  const fotos = fotosDeCliente(l);
+  const foto = fotos.find(([k]) => /^foto principal/i.test(k)) || fotos[0];
+  const cuellos = /pareja/i.test(l.producto) ? 2 : /familia/i.test(l.producto) ? 0 : 1;
   const bocetos = ms.filter(m => m.tipo !== 'modelo' && m.estado === 'SUCCEEDED' && m.archivo);
   const actual = bocetos[bocetos.length - 1];
   const modelo = [...ms].reverse().find(m => m.tipo === 'modelo' && m.estado === 'SUCCEEDED' && m.archivo);
@@ -286,6 +336,7 @@ function bloqueMeshy(p, l, ms){
       </div>
       <div class="btns">
         <button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'modelo3d')">${modelo ? 'Volver a crear el 3D' : 'Boceto bien: crear modelo 3D'} (30 créditos)</button>
+        ${modelo && cuellos ? '<button class="btn btn-accent" onclick="abrirCorte(' + modelo.id + ',' + cuellos + ')">Preparar cabeza y cuerpo</button>' : ''}
         ${modelo ? `<a class="btn" href="${img(modelo)}?descargar=1">Descargar GLB (con color)</a>` : ''}
         <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')">Boceto nuevo desde las fotos (3 créditos)</button>
         ${modelo && modelo.mf3 ? `<a class="btn" href="/api/modelos/${modelo.id}/mf3?descargar=1">Descargar 3MF</a>` : ''}
@@ -344,7 +395,7 @@ if (document.body.dataset.page !== 'login'){
   document.addEventListener('DOMContentLoaded', () =>
     cargar().then(() => {
       window.renderPagina?.();
-      const pendiente = sessionStorage.getItem('abrir');          // venir desde Correos -> "Ver pedido"
+      const pendiente = new URLSearchParams(location.search).get('pedido') || sessionStorage.getItem('abrir');          // venir desde Correos -> "Ver pedido"
       if (pendiente && get(pendiente)) { sessionStorage.removeItem('abrir'); abrir(pendiente); }
     }).catch(e => toast(e.message)));
 }

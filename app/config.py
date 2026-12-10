@@ -62,7 +62,8 @@ ZOHO_REFRESH_TOKEN = os.environ.get("ZOHO_REFRESH_TOKEN", "")
 # IA que prepara los borradores de respuesta (Claude Haiku: la más barata)
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 MODELO_CORREOS = os.environ.get("MODELO_CORREOS", "claude-haiku-5-5")
-CORREOS_CADA_MIN = int(os.environ.get("CORREOS_CADA_MIN", "150"))   # cada cuánto mirar la bandeja (0 = nunca)
+CORREOS_CADA_MIN = int(os.environ.get("CORREOS_CADA_MIN", "5"))     # minutos (0 = nunca)
+AVISO_SIN_MOVIMIENTO_DIAS = int(os.environ.get("AVISO_SIN_MOVIMIENTO_DIAS", "3"))
 
 # Valores por defecto de los ajustes editables desde el panel.
 AJUSTES_POR_DEFECTO = {
@@ -72,3 +73,8 @@ AJUSTES_POR_DEFECTO = {
     "transporte_max": "3",
     "transportista": "Correos Express",
 }
+
+# Sendcloud v3, etiqueta PDF de un bulto, con tarifa antes de anunciar el envío.
+SENDCLOUD_PUBLIC_KEY = os.environ.get("SENDCLOUD_PUBLIC_KEY", "")
+SENDCLOUD_SECRET_KEY = os.environ.get("SENDCLOUD_SECRET_KEY", "")
+SENDCLOUD_REMITENTE = os.environ.get("SENDCLOUD_REMITENTE", "")

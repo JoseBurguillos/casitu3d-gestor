@@ -3,6 +3,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from . import config
 
@@ -71,7 +72,14 @@ MIGRACIONES = [("lineas", "atributos", "TEXT DEFAULT '{}'"),
                ("pedidos", "shopify_enviado", "INTEGER NOT NULL DEFAULT 0"),    # ya "Preparado" en Shopify
                ("pedidos", "shopify_fulfillment", "TEXT DEFAULT ''"),           # id de esa preparación
                ("pedidos", "shopify_seguimiento", "TEXT DEFAULT ''"),           # nº de seguimiento ya avisado
-               ("lineas", "caja_hecha", "INTEGER NOT NULL DEFAULT 0")]          # la caja de ese producto ya está hecha
+               ("lineas", "caja_hecha", "INTEGER NOT NULL DEFAULT 0"),
+               ("lineas", "shopify_linea", "TEXT NOT NULL DEFAULT ''"),
+               ("lineas", "imagen", "TEXT NOT NULL DEFAULT ''"),
+               ("lineas", "fase_producto", "INTEGER"),
+               ("pedidos", "fase_actualizada", "TEXT"),
+               ("pedidos", "limite_manual", "INTEGER NOT NULL DEFAULT 0"),
+               ("pedidos", "direccion", "TEXT NOT NULL DEFAULT '{}'")
+               ]
 
 
 def es_personalizada(titulo: str, atributos: dict) -> bool:
@@ -100,6 +108,9 @@ def iniciar():
             if columna not in cols:
                 con.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {tipo}")
         _migrar_fases(con)
+        con.execute("""UPDATE pedidos SET fase_actualizada=(
+            SELECT MAX(momento) FROM actividad a WHERE a.pedido_id=pedidos.id AND a.texto LIKE 'Pasó a %'
+        ) WHERE fase_actualizada IS NULL AND fase > 0""")
 
 
 def _migrar_fases(con):
@@ -133,9 +144,10 @@ def _pedido(con, fila) -> dict:
     p["personalizado"] = bool(p["personalizado"])
     p["oculto"] = bool(p["oculto"])
     p["shopify_enviado"] = bool(p.get("shopify_enviado"))
+    p["direccion"] = json.loads(p["direccion"])
     p["lineas"] = []
-    for r in con.execute("SELECT id, producto, variante, cantidad, precio, atributos, caja_hecha "
-                         "FROM lineas WHERE pedido_id = ? ORDER BY id", (p["id"],)):
+    for r in con.execute("SELECT id, producto, variante, cantidad, precio, atributos, caja_hecha, imagen, fase_producto, "
+                         "shopify_linea FROM lineas WHERE pedido_id = ? AND cantidad > 0 ORDER BY id", (p["id"],)):
         at = json.loads(r["atributos"] or "{}")
         caja = lleva_caja(r["variante"], at)
         p["lineas"].append({**dict(r), "atributos": at, "lleva_caja": caja,
@@ -158,16 +170,32 @@ def obtener_pedido(pedido_id: int) -> dict | None:
 
 
 CAMPOS_EDITABLES = {"fase", "modelo", "oculto", "nota", "seguimiento", "enviado_el",
-                    "shopify_enviado", "shopify_fulfillment", "shopify_seguimiento"}
+                    "shopify_enviado", "shopify_fulfillment", "shopify_seguimiento", "nombre", "apellidos",
+                    "ciudad", "email", "direccion", "envio_desde", "envio_hasta", "total", "personalizado", "limite_manual"}
 
 
 def actualizar_pedido(pedido_id: int, cambios: dict):
     cambios = {k: v for k, v in cambios.items() if k in CAMPOS_EDITABLES}
     if not cambios:
         return
+    if "direccion" in cambios:
+        cambios["direccion"] = json.dumps(cambios["direccion"], ensure_ascii=False)
     sets = ", ".join(f"{k} = ?" for k in cambios)
     with conectar() as con:
+        if "fase" in cambios:
+            con.execute("UPDATE pedidos SET fase_actualizada=? WHERE id=? AND fase<>?",
+                        (datetime.now(ZoneInfo(config.ZONA_HORARIA)).isoformat(), pedido_id, cambios["fase"]))
         con.execute(f"UPDATE pedidos SET {sets} WHERE id = ?", (*cambios.values(), pedido_id))
+
+
+def cambiar_fase_producto(pedido_id: int, linea_id: int, fase: int | None) -> str | None:
+    with conectar() as con:
+        fila = con.execute("UPDATE lineas SET fase_producto=? WHERE pedido_id=? AND id=? AND cantidad>0 "
+                           "RETURNING producto", (fase, pedido_id, linea_id)).fetchone()
+        if fila:
+            con.execute("UPDATE pedidos SET fase_actualizada=? WHERE id=?",
+                        (datetime.now(ZoneInfo(config.ZONA_HORARIA)).isoformat(), pedido_id))
+        return fila["producto"] if fila else None
 
 
 def marcar_caja(pedido_id: int, linea_id: int, hecha: bool) -> str | None:
@@ -189,24 +217,58 @@ def anotar(pedido_id: int, texto: str, usuario: str = ""):
 
 def crear_pedido(pedido: dict, lineas: list[dict]):
     """Guarda un pedido nuevo (lo usarán el webhook de Shopify y los datos de ejemplo)."""
+    pedido = {**pedido, "direccion": json.dumps(pedido.get("direccion", {}), ensure_ascii=False)}
     campos = ["id", "shopify_id", "nombre", "apellidos", "email", "ciudad", "creado", "personalizado",
-              "fase", "modelo", "envio_desde", "envio_hasta", "total", "nota"]
+              "fase", "modelo", "envio_desde", "envio_hasta", "total", "nota", "direccion"]
     valores = [pedido.get(c) for c in campos]
     valores = [v.isoformat() if isinstance(v, date) else v for v in valores]
     with conectar() as con:
         con.execute(f"INSERT INTO pedidos ({', '.join(campos)}) VALUES ({', '.join('?' * len(campos))})", valores)
-        con.executemany("INSERT INTO lineas (pedido_id, producto, variante, cantidad, precio, atributos) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        [(pedido["id"], l["producto"], l.get("variante") or "", l.get("cantidad", 1),
-                          l.get("precio", 0), json.dumps(l.get("atributos", {}), ensure_ascii=False))
-                         for l in lineas])
+        for linea in lineas:
+            _insertar_linea(con, pedido["id"], linea)
+
+
+def _insertar_linea(con, pedido_id, linea):
+    con.execute("INSERT INTO lineas (pedido_id, producto, variante, cantidad, precio, atributos, shopify_linea, imagen) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (pedido_id, linea["producto"], linea.get("variante") or "", linea.get("cantidad", 1),
+                 linea.get("precio", 0), json.dumps(linea.get("atributos", {}), ensure_ascii=False),
+                 linea.get("shopify_linea", ""), linea.get("imagen", "")))
+
+
+def sincronizar_lineas(pedido_id: int, lineas: list[dict], completa: bool = False):
+    """Retroalimenta identificadores e imágenes sin perder IDs y modelos del taller."""
+    with conectar() as con:
+        con.execute("BEGIN IMMEDIATE")
+        anteriores = list(con.execute("SELECT * FROM lineas WHERE pedido_id=?", (pedido_id,)))
+        usados = set()
+        for l in lineas:
+            gid = l.get("shopify_linea")
+            if not gid:
+                continue
+            fila = next((r for r in anteriores if r["shopify_linea"] == gid), None)
+            if fila is None:
+                fila = next((r for r in anteriores if r["id"] not in usados and not r["shopify_linea"]
+                             and r["producto"] == l["producto"] and r["variante"] == l["variante"]
+                             and json.loads(r["atributos"] or "{}") == l["atributos"]), None)
+            if fila:
+                usados.add(fila["id"])
+                con.execute("""UPDATE lineas SET shopify_linea=?, imagen=COALESCE(NULLIF(?, ''), imagen),
+                            cantidad=?, precio=? WHERE id=?""",
+                            (gid, l.get("imagen", ""), l["cantidad"], l["precio"], fila["id"]))
+            elif completa and l["cantidad"] > 0:
+                _insertar_linea(con, pedido_id, l)
+        if completa:
+            for r in anteriores:
+                if r["shopify_linea"] and r["id"] not in usados:
+                    con.execute("UPDATE lineas SET cantidad=0 WHERE id=?", (r["id"],))
 
 
 def cambiar_fechas(pedido_id: int, desde: date, hasta: date) -> bool:
     """Cambia las fechas de envío. Devuelve True si eran distintas."""
     with conectar() as con:
         c = con.execute("UPDATE pedidos SET envio_desde = ?, envio_hasta = ? "
-                        "WHERE id = ? AND (envio_desde <> ? OR envio_hasta <> ?)",
+                        "WHERE id = ? AND limite_manual=0 AND (envio_desde <> ? OR envio_hasta <> ?)",
                         (desde.isoformat(), hasta.isoformat(), pedido_id, desde.isoformat(), hasta.isoformat()))
         return c.rowcount > 0
 
