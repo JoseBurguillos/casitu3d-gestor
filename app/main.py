@@ -10,6 +10,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import date
+from decimal import Decimal
 from html import escape
 from zoneinfo import ZoneInfo
 
@@ -368,6 +369,21 @@ def detalle_pedido(pedido_id: int, _: dict = Depends(socio)):
             "etiqueta": expedicion.obtener(pedido_id), "aviso": aviso}
 
 
+@app.get("/api/pedidos/{pedido_id}/etiquetas-shopify")
+def ver_etiquetas_shopify(pedido_id: int, _: dict = Depends(socio)):
+    p = _pedido_existente(pedido_id)
+    gid = p.get("shopify_id")
+    datos = {"pedido_url": shopify.url_admin_pedido(gid) if gid else "",
+             "sendcloud_preferente": expedicion.fuera_de_la_peninsula(p["direccion"]),
+             "etiquetas": [], "aviso": ""}
+    if shopify.configurado() and gid:
+        try:
+            datos["etiquetas"] = shopify.etiquetas_pedido(gid)
+        except (ValueError, RuntimeError, httpx.HTTPError):
+            datos["aviso"] = "No se pudieron consultar las etiquetas de Shopify en este momento."
+    return datos
+
+
 class DatosPedido(BaseModel):
     email: str = Field(max_length=254)
     direccion: dict[str, str] = Field(max_length=10)
@@ -484,8 +500,32 @@ def tarifas_etiqueta(pedido_id: int, b: Bulto, u: dict = Depends(socio)):
         raise HTTPException(422, str(e)) from e
 
 
+class ArticuloAduana(BaseModel):
+    linea: int
+    descripcion: str = Field(pattern=r"^.*\S.*$", max_length=255)
+    codigo_sa: str = Field(pattern=r"^[0-9]{6,12}$")
+    origen: str = Field(pattern=r"^[a-zA-Z]{2}$")
+    peso_gramos: int = Field(ge=1, le=30000)
+    valor_unitario: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+
+
+class DatosAduana(BaseModel):
+    factura: str = Field(pattern=r"^.*\S.*$", max_length=40)
+    fecha_factura: date
+    tipo_exportacion: Literal["commercial_b2c", "commercial_b2b"] = "commercial_b2c"
+    nif_destinatario: str = Field(default="", max_length=100)
+    tipo_id_destinatario: Literal["NID", "VAT", "PAS"] = "NID"
+    nif_remitente: str = Field(default="", max_length=100)
+    eori_remitente: str = Field(default="", max_length=100)
+    articulos: list[ArticuloAduana] = Field(min_length=1, max_length=100)
+
+
+class CompraEtiqueta(ConfirmacionEdicion):
+    aduana: DatosAduana | None = None
+
+
 @app.post("/api/pedidos/{pedido_id}/etiqueta")
-def comprar_etiqueta(pedido_id: int, datos: ConfirmacionEdicion, u: dict = Depends(socio)):
+def comprar_etiqueta(pedido_id: int, datos: CompraEtiqueta, u: dict = Depends(socio)):
     p = _pedido_existente(pedido_id)
     try:
         pid, usuario, bulto, seleccion, entrega = expedicion.firma.loads(datos.confirmacion, max_age=300)
@@ -501,22 +541,31 @@ def comprar_etiqueta(pedido_id: int, datos: ConfirmacionEdicion, u: dict = Depen
     try:
         if entrega != expedicion._entrega(p):
             raise ValueError("La dirección ha cambiado. Consulta de nuevo el precio.")
-        return expedicion.crear(p, bulto, seleccion)
-    except (ValueError, httpx.HTTPError) as e:
+        if p["shopify_id"] and shopify.configurado() and shopify.etiquetas_pedido(p["shopify_id"]):
+            raise ValueError("El pedido ya tiene una etiqueta en Shopify. Imprímela desde Expedición.")
+        aduana = None
+        if seleccion.get("requiere_aduana"):
+            if datos.aduana is None:
+                raise ValueError("Completa la declaración de aduanas antes de comprar esta tarifa.")
+            aduana = expedicion.preparar_aduana(p, datos.aduana.model_dump(mode="json"), bulto)
+        return expedicion.crear(p, bulto, seleccion, aduana)
+    except (ValueError, RuntimeError, httpx.HTTPError) as e:
         raise HTTPException(422, str(e)) from e
 
 
 @app.get("/api/pedidos/{pedido_id}/etiqueta")
-def imprimir_etiqueta(pedido_id: int, _: dict = Depends(socio)):
+def imprimir_etiqueta(pedido_id: int, tipo: Literal["label", "customs-declaration"] = "label",
+                       _: dict = Depends(socio)):
     e = expedicion.obtener(pedido_id)
-    if not e:
-        raise HTTPException(404, "El pedido todavía no tiene etiqueta")
+    if not e or (tipo != "label" and not e["requiere_aduana"]):
+        raise HTTPException(404, "El pedido todavía no tiene ese documento")
     try:
-        pdf = expedicion.documento(e["bulto"])
+        pdf = expedicion.documento(e["bulto"], tipo)
     except (ValueError, httpx.HTTPError) as ex:
         raise HTTPException(502, str(ex)) from ex
+    nombre = "etiqueta" if tipo == "label" else "aduana"
     return Response(pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f'inline; filename="etiqueta-{pedido_id}.pdf"'})
+                    headers={"Content-Disposition": f'inline; filename="{nombre}-{pedido_id}.pdf"'})
 
 
 @app.get("/api/pedidos/{pedido_id}/albaran", response_class=HTMLResponse)

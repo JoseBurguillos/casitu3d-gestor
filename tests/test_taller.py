@@ -191,3 +191,83 @@ def test_etiqueta_requiere_confirmacion_y_una_sola_compra(cliente, monkeypatch):
         r = cliente.post("/api/pedidos/510/etiqueta",json={"confirmacion":confirmacion})
         assert r.status_code == 200 and r.json()["seguimiento"] == "PRUEBA123"
     assert metodos == ["/shipping-options","/shipments/announce"]
+
+
+@pytest.mark.parametrize(("pais", "codigo", "alternativa"), [
+    ("ES", "28013", False),
+    ("ES", "35001", True),
+    ("ES", "38001", True),
+    ("ES", "07001", True),
+    ("ES", "51001", True),
+    ("ES", "52001", True),
+    ("PT", "1000-001", True),
+    ("", "", False),
+])
+def test_preferencia_envio_por_destino(pais, codigo, alternativa):
+    assert expedicion.fuera_de_la_peninsula({"countryCode": pais, "zip": codigo}) is alternativa
+
+
+def test_etiqueta_shopify_descarta_documentos_no_imprimibles(cliente, monkeypatch):
+    _pedido()
+    with db.conectar() as con:
+        con.execute("UPDATE pedidos SET shopify_id='gid://shopify/Order/510' WHERE id=510")
+    db.actualizar_pedido(510, {"direccion":{"countryCode":"ES","zip":"28013"}})
+    monkeypatch.setattr(config, "SHOPIFY_TIENDA", "casi-tu-3d.myshopify.com")
+    monkeypatch.setattr(shopify, "configurado", lambda: True)
+    documento = {"documentType":"LABEL","url":"https://shopify-shipify.s3.us-east-1.amazonaws.com/test.pdf"}
+    etiqueta = {"trackingInfo":{"company":"correos","number":"001"},
+                "shippingDocuments":[documento, {"documentType":"LABEL","url":"http://example.test/"},
+                                     {"documentType":"OTHER","url":"https://example.test/"}]}
+    monkeypatch.setattr(shopify, "graphql", lambda *_: {"order":{"fulfillments":[
+        {"status":"SUCCESS","shippingLabel":etiqueta}, {"status":"CANCELLED","shippingLabel":etiqueta}
+    ]}})
+    assert cliente.get("/api/pedidos/510/etiquetas-shopify").status_code == 401
+    entrar(cliente)
+    datos = cliente.get("/api/pedidos/510/etiquetas-shopify").json()
+    assert datos == {
+        "pedido_url":"https://admin.shopify.com/store/casi-tu-3d/orders/510",
+        "sendcloud_preferente":False,
+        "etiquetas":[{"url":documento["url"],"empresa":"correos","numero":"001"}],
+        "aviso":"",
+    }
+
+
+def test_etiqueta_canarias_solicita_aduana_y_descarta_sobre_sin_franquear(cliente, monkeypatch):
+    p = _pedido()
+    db.actualizar_pedido(510, {"direccion":{"countryCode":"ES", "zip":"35001", "city":"Las Palmas",
+                                            "address1":"Dirección de prueba"}})
+    monkeypatch.setattr(config, "SENDCLOUD_PUBLIC_KEY", "publica")
+    monkeypatch.setattr(config, "SENDCLOUD_SECRET_KEY", "privada")
+    monkeypatch.setattr(config, "SENDCLOUD_REMITENTE", '{"name":"Casi Tú 3D","address_line_1":"Calle 2",'
+                        '"city":"Madrid","postal_code":"28001","country_code":"ES"}')
+    declaraciones = []
+
+    def proveedor(metodo, ruta, **kw):
+        if ruta == "/shipping-options":
+            c = {"price":{"total":{"value":"9.99","currency":"EUR"}}}
+            return httpx.Response(200, json={"data":[
+                {"code":"sendcloud:letter","name":"Sin franqueo","quotes":[c]},
+                {"code":"correos:standard","name":"Correos","quotes":[c],"requirements":{"export_documents":True}},
+            ]})
+        if ruta == "/parcels/43/documents/customs-declaration":
+            return httpx.Response(200,content=b"%PDF-demo")
+        assert ruta == "/shipments/announce"
+        declaraciones.append(kw["json"])
+        return httpx.Response(201,json={"data":{"parcels":[{"id":43,"tracking_number":"PRUEBA-IC"}]}})
+
+    monkeypatch.setattr(expedicion, "_api", proveedor)
+    entrar(cliente)
+    opciones = cliente.post("/api/pedidos/510/etiqueta/tarifas",
+                            json={"gramos":500,"largo":20,"ancho":10,"alto":10}).json()
+    assert len(opciones) == 1 and opciones[0]["requiere_aduana"]
+    confirmar = {"confirmacion": opciones[0]["confirmacion"]}
+    assert cliente.post("/api/pedidos/510/etiqueta", json=confirmar).status_code == 422
+    aduana = {"factura":"FAC-TEST","fecha_factura":"2026-12-10","nif_destinatario":"TEST001",
+              "articulos":[{"linea":p["lineas"][0]["id"],"descripcion":"Figura de resina de prueba",
+                            "codigo_sa":"000000","origen":"ES","peso_gramos":200,"valor_unitario":"18.50"}]}
+    r = cliente.post("/api/pedidos/510/etiqueta", json={**confirmar,"aduana":aduana})
+    assert r.status_code == 200 and r.json()["requiere_aduana"] == 1
+    assert declaraciones[0]["customs_information"]["invoice_number"] == "FAC-TEST"
+    assert declaraciones[0]["customs_information"]["tax_numbers"]["receiver"][0]["value"] == "TEST001"
+    assert declaraciones[0]["parcels"][0]["parcel_items"][0]["weight"]["value"] == "0.200"
+    assert cliente.get("/api/pedidos/510/etiqueta?tipo=customs-declaration").content == b"%PDF-demo"

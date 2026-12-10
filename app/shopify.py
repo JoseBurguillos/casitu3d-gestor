@@ -14,6 +14,7 @@ import re
 import sys
 import time
 from datetime import date, datetime
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -281,6 +282,41 @@ def leer_pedido(shopify_id: str):
         if not pagina["pageInfo"]["hasNextPage"]:
             return orden, lineas
         cursor = pagina["pageInfo"]["endCursor"]
+
+
+def url_admin_pedido(shopify_id: str) -> str:
+    tienda = config.SHOPIFY_TIENDA.lower()
+    gid = id_pedido(shopify_id)
+    if not re.fullmatch(r"[a-z0-9-]+[.]myshopify[.]com", tienda):
+        return ""
+    if not re.fullmatch(r"gid://shopify/Order/[0-9]+", gid):
+        return ""
+    return f"https://admin.shopify.com/store/{tienda.split('.')[0]}/orders/{gid.rsplit('/', 1)[-1]}"
+
+
+def etiquetas_pedido(shopify_id: str) -> list[dict]:
+    r = graphql("""query($id: ID!) { order(id: $id) {
+      fulfillments(first: 30) { status shippingLabel {
+        trackingInfo { company number }
+        shippingDocuments { documentType url }
+      } }
+    } }""", {"id": id_pedido(shopify_id)})
+    orden = r.get("order")
+    if orden is None:
+        raise ValueError("Shopify no devolvió el pedido")
+    documentos = []
+    for preparacion in orden["fulfillments"]:
+        etiqueta = preparacion.get("shippingLabel")
+        if not etiqueta or preparacion["status"] in ("CANCELLED", "ERROR", "FAILURE"):
+            continue
+        tracking = etiqueta.get("trackingInfo") or {}
+        for documento in etiqueta.get("shippingDocuments") or []:
+            url = documento.get("url") or ""
+            partes = urlsplit(url)
+            if documento["documentType"] == "LABEL" and partes.scheme == "https" and partes.netloc and not partes.username:
+                documentos.append({"url": url, "empresa": tracking.get("company") or "",
+                                   "numero": tracking.get("number") or ""})
+    return documentos
 
 
 def permisos() -> set[str]:

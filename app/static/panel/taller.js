@@ -176,16 +176,70 @@ function moneda(total) {
   return new Intl.NumberFormat('es-ES', {style:'currency',currency:total.currencyCode || total.currency}).format(Number(total.amount ?? total.value));
 }
 
-function editarExpedicion(panel, detalle, dialogo) {
+async function editarExpedicion(panel, detalle, dialogo) {
   const p = detalle.pedido;
   const base = '/api/pedidos/' + p.id;
-  panel.innerHTML = '<div class="btns"><a class="btn btn-accent" href="' + base + '/albaran" target="_blank" rel="noopener">Imprimir albarán</a>'
-    + (detalle.etiqueta ? '<a class="btn" href="' + base + '/etiqueta" target="_blank" rel="noopener">Imprimir etiqueta PDF</a>' : '')
-    + '</div><div id="gestor-etiquetas"></div>';
+  panel.innerHTML = '<div class="btns" id="documentos-envio"><a class="btn btn-accent" href="' + base
+    + '/albaran" target="_blank" rel="noopener">Imprimir albarán</a></div>'
+    + '<p id="aviso-envio" class="muted" role="status">Consultando etiquetas…</p>'
+    + '<details id="sendcloud-alternativa"><summary>Sendcloud · envío alternativo</summary>'
+    + '<div id="gestor-etiquetas"></div></details>';
+  const documentos = panel.querySelector('#documentos-envio');
+  const aviso = panel.querySelector('#aviso-envio');
+  const sendcloud = panel.querySelector('#sendcloud-alternativa');
   const etiquetas = panel.querySelector('#gestor-etiquetas');
-  if (detalle.etiqueta) { etiquetas.textContent = 'Etiqueta de ' + detalle.etiqueta.servicio + ' · ' + detalle.etiqueta.seguimiento; return; }
-  if (!detalle.envios) { etiquetas.textContent = 'La compra de etiquetas estará disponible al conectar Sendcloud.'; return; }
-  if (p.oculto || p.fase >= ENVIADO) { etiquetas.textContent = 'Pedido enviado u oculto.'; return; }
+  let shop = {pedido_url:'',sendcloud_preferente:false,etiquetas:[],aviso:''};
+  try {
+    shop = await api(base + '/etiquetas-shopify');
+  } catch (e) {
+    shop.aviso = e.message;
+  }
+  if (!documentos.isConnected) return;
+  const agregarEnlace = (texto,url) => {
+    const a = document.createElement('a');
+    a.className = 'btn';
+    a.href = url;
+    a.textContent = texto;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    documentos.append(a);
+  };
+
+  if (shop.aviso) aviso.textContent = shop.aviso;
+  else if (shop.etiquetas.length || detalle.etiqueta) aviso.textContent = '';
+  else if (shop.sendcloud_preferente) aviso.textContent = 'Para este destino, consulta los servicios disponibles en Sendcloud.';
+  else if (shop.pedido_url) aviso.textContent = 'Compra la etiqueta de Correos en el pedido de Shopify. Después podrás imprimirla desde esta ficha.';
+  else aviso.textContent = '';
+
+  for (const etiqueta of shop.etiquetas) {
+    const numero = shop.etiquetas.length > 1 && etiqueta.numero ? ' · ' + etiqueta.numero : '';
+    agregarEnlace('Imprimir etiqueta de Shopify' + numero, etiqueta.url);
+  }
+  if (detalle.etiqueta) {
+    agregarEnlace('Imprimir etiqueta de Sendcloud', base + '/etiqueta');
+    if (detalle.etiqueta.requiere_aduana) {
+      agregarEnlace('Imprimir declaración de aduanas', base + '/etiqueta?tipo=customs-declaration');
+    }
+  }
+  if (shop.pedido_url) {
+    agregarEnlace(shop.etiquetas.length || detalle.etiqueta ? 'Ver pedido en Shopify' : 'Abrir pedido en Shopify', shop.pedido_url);
+  }
+
+  if (shop.etiquetas.length || detalle.etiqueta) {
+    sendcloud.remove();
+    return;
+  }
+  if (p.oculto || p.fase >= ENVIADO) {
+    sendcloud.remove();
+    return;
+  }
+  if (shop.sendcloud_preferente || !shop.pedido_url) {
+    sendcloud.open = true;
+  }
+  if (!detalle.envios) {
+    etiquetas.textContent = 'La compra de etiquetas estará disponible al conectar Sendcloud.';
+    return;
+  }
   etiquetas.innerHTML = '<form class="gestor-form"><h3>Etiqueta de envío</h3><fieldset class="gestor-grid">'
     + [['gramos','Peso (g)',10,30000,1],['largo','Largo (cm)',1,160,0.1],['ancho','Ancho (cm)',1,160,0.1],['alto','Alto (cm)',1,160,0.1]].map(
       ([k,n,min,max,step]) => '<label>' + n + '<input type="number" name="' + k + '" min="' + min
@@ -210,22 +264,76 @@ function editarExpedicion(panel, detalle, dialogo) {
         linea.className = 'tarifa';
         linea.innerHTML = '<div><strong>' + esc(opcion.name) + '</strong><br>' + esc(moneda(opcion.total))
           + '</div><button class="btn">Comprar etiqueta</button>';
-        linea.querySelector('button').onclick = async e => {
-          const b = e.target;
+        const comprar = async (b, aduana = null) => {
           if (!confirm('¿Comprar esta etiqueta por ' + moneda(opcion.total) + '?')) return;
           b.disabled = true;
           try {
-            await api(base + '/etiqueta',{method:'POST',body:JSON.stringify({confirmacion:opcion.confirmacion})});
-            await cargar();
+            await api(base + '/etiqueta',{method:'POST',body:JSON.stringify({confirmacion:opcion.confirmacion,aduana})});
+            try { await cargar(); } catch {}
             if (get(p.id)) _ponerPedido(get(p.id));
             dialogo.close();
             await fichaGestion(p.id,'enviar');
-          } catch (ex) { _estado(estado,ex.message,true); b.disabled = false; }
+          } catch (ex) {
+            _estado(estado,ex.message,true);
+            b.disabled = false;
+          }
         };
+        const botonTarifa = linea.querySelector('button');
+        if (opcion.requiere_aduana) {
+          botonTarifa.textContent = 'Completar aduanas';
+          botonTarifa.onclick = () => {
+            tarifas.querySelector('#declaracion-aduanas')?.remove();
+            formularioAduana(linea,p,comprar,opcion.total);
+          };
+        } else {
+          botonTarifa.onclick = e => comprar(e.target);
+        }
         tarifas.append(linea);
       }
     } catch (e) { _estado(estado,e.message,true); }
     finally { boton.disabled = false; }
+  };
+}
+
+function formularioAduana(linea,p,comprar,total){
+  const form = document.createElement('form');
+  form.className = 'gestor-form';
+  form.id = 'declaracion-aduanas';
+  const canarias = p.direccion?.countryCode === 'ES' && /^(35|38)[0-9]{3}$/.test(p.direccion.zip || '');
+  const campo = (label,name,otros='') => '<label>' + label + '<input class="campo" name="' + name + '" ' + otros + '></label>';
+  form.innerHTML = '<h3>Declaración de aduanas</h3><fieldset class="gestor-grid">'
+    + campo('Número de factura','factura','maxlength="40" required')
+    + campo('Fecha de factura','fecha_factura','type="date" required')
+    + '<label>Tipo de venta<select class="campo" name="tipo_exportacion"><option value="commercial_b2c">A particular</option>'
+    + '<option value="commercial_b2b">A empresa</option></select></label>'
+    + '<label>Identificación del destinatario<select class="campo" name="tipo_id_destinatario">'
+    + '<option value="NID">DNI o NIE</option><option value="VAT">NIF de empresa</option><option value="PAS">Pasaporte</option></select></label>'
+    + campo(canarias ? 'Número de identificación del destinatario' : 'Número de identificación, si procede',
+      'nif_destinatario','maxlength="100"' + (canarias ? ' required' : ''))
+    + campo('NIF-IVA del remitente, si procede','nif_remitente','maxlength="100"')
+    + campo('EORI del remitente, si procede','eori_remitente','maxlength="100"')
+    + '</fieldset>' + p.lineas.map(l => '<fieldset class="gestor-grid aduana-articulo" data-linea="' + l.id + '">'
+      + '<legend>' + esc(l.producto) + ' · ' + l.cantidad + ' ud.</legend>'
+      + campo('Descripción aduanera','descripcion','maxlength="255" required value="' + esc(l.producto) + '"')
+      + campo('Código arancelario (SA)','codigo_sa','inputmode="numeric" pattern="[0-9]{6,12}" required')
+      + campo('País de fabricación (ES, PT…)','origen','maxlength="2" pattern="[A-Za-z]{2}" required')
+      + campo('Peso por unidad (g)','peso_gramos','type="number" min="1" max="30000" step="1" required')
+      + campo('Valor declarado por unidad (€)','valor_unitario','type="number" min="0.01" step="0.01" required')
+      + '</fieldset>').join('')
+    + '<button class="btn btn-accent">Comprar etiqueta · ' + esc(moneda(total)) + '</button>';
+  linea.after(form);
+  form.elements.factura.focus();
+  form.onsubmit = e => {
+    e.preventDefault();
+    const datos = new FormData(form);
+    const aduana = Object.fromEntries(['factura','fecha_factura','tipo_exportacion','tipo_id_destinatario',
+      'nif_destinatario','nif_remitente','eori_remitente'].map(k => [k,datos.get(k)]));
+    aduana.articulos = [...form.querySelectorAll('.aduana-articulo')].map(f => ({
+      linea:Number(f.dataset.linea), descripcion:f.querySelector('[name=descripcion]').value,
+      codigo_sa:f.querySelector('[name=codigo_sa]').value, origen:f.querySelector('[name=origen]').value,
+      peso_gramos:Number(f.querySelector('[name=peso_gramos]').value), valor_unitario:f.querySelector('[name=valor_unitario]').value
+    }));
+    comprar(form.querySelector('button'),aduana);
   };
 }
 

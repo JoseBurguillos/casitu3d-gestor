@@ -237,3 +237,11 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center}
   .modal-taller{padding:16px}.ficha-acciones>*{flex:1}.plazo-editar{margin:0}
   .gestor-tabs .btn{flex-grow:1}.gestor-producto input{max-width:74px}
 }
+
+#aviso-envio{margin:12px 0}
+#aviso-envio:empty{display:none}
+#sendcloud-alternativa{margin-top:16px;border:1px solid var(--line);border-radius:10px;padding:12px}
+#sendcloud-alternativa summary{cursor:pointer;font-weight:600}
+
+.aduana-articulo{border:1px solid var(--line);border-radius:8px;padding:12px}
+.aduana-articulo legend{font-weight:600;padding:0 6px}
