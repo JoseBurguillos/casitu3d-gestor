@@ -160,6 +160,11 @@ def clave_avisos(_: dict = Depends(socio)):
     return {"clave": avisos.publica}
 
 
+@app.post("/api/avisos/estado")
+def estado_avisos(d: Dispositivo, u: dict = Depends(socio)):
+    return {"activo": avisos.suscrito(d.endpoint, u["usuario"])}
+
+
 @app.put("/api/avisos/dispositivo")
 def suscribir_avisos(d: Suscripcion, u: dict = Depends(socio)):
     try:

@@ -151,7 +151,7 @@ function pintarMenu(){
       <div id="pwa-opciones"></div>
       <button class="linkbtn" onclick="cerrarSesion()">Cerrar sesión</button>
     </div>`;
-  controlesPwa().catch(() => {});
+  controlesPwa();
 }
 
 // --- Ficha del pedido -----------------------------------------------------

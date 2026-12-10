@@ -109,7 +109,10 @@ def test_suscripcion_avisos_persistente_deduplicada(cliente, monkeypatch):
     datos = {"endpoint": "https://fcm.googleapis.com/fcm/send/testing",
              "keys": {"auth":"A"*22, "p256dh":"B"*87}}
     assert cliente.put("/api/avisos/dispositivo", json={**datos,"endpoint":"https://example.net"}).status_code == 422
+    estado = {"endpoint": datos["endpoint"]}
+    assert cliente.post("/api/avisos/estado", json=estado).json() == {"activo": False}
     assert cliente.put("/api/avisos/dispositivo", json=datos).status_code == 200
+    assert cliente.post("/api/avisos/estado", json=estado).json() == {"activo": True}
     correos.guardar({"origen":"zoho","externo_id":"123","carpeta_id":"15","de":"ejemplo@example.org",
                     "de_nombre":"Ejemplo","para":"ayuda@casitu3d.com","asunto":"Consulta privada",
                     "fecha":"2026-12-10","cuerpo":"privado","historial":"","pedido_id":510})
