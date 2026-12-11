@@ -250,7 +250,7 @@ def cambiar_pedido(pedido_id: int, cambio: Cambio, u: dict = Depends(socio)):
     if c.get("fase") in (IMPRIMIENDO, PINTANDO) and c["fase"] != p["fase"]:
         # Mientras se genera/revisa el modelo no se toca Shopify; al imprimir pasa a "En curso".
         aviso = sincronizar_en_curso(pedido_id, c["fase"])
-    elif c.get("fase") in (POR_ENVIAR, ENVIADO) or ("seguimiento" in c and p["fase"] == ENVIADO):
+    elif c.get("fase", p["fase"]) == ENVIADO and ("fase" in c or "seguimiento" in c):
         aviso = sincronizar_shopify(pedido_id)
     return {**db.obtener_pedido(pedido_id), "aviso": aviso}
 
@@ -269,10 +269,9 @@ def sincronizar_en_curso(pedido_id: int, fase: int) -> str:
 
 
 def sincronizar_shopify(pedido_id: int) -> str:
-    """Por enviar -> 'Preparado' en Shopify (sin avisar todavía al cliente).
-    Enviado -> se añade el nº de seguimiento y Shopify manda al cliente el correo de envío."""
+    """Sincroniza con Shopify un pedido que el taller ya ha marcado como enviado."""
     p = db.obtener_pedido(pedido_id)
-    if not p["shopify_id"] or p["fase"] < POR_ENVIAR:
+    if not p["shopify_id"] or p["fase"] != ENVIADO:
         return ""
     if not shopify.configurado():
         return "" if p["shopify_enviado"] else "Shopify no está conectado: márcalo como Preparado en Shopify a mano."
@@ -281,13 +280,13 @@ def sincronizar_shopify(pedido_id: int) -> str:
     numero = p["seguimiento"]
     try:
         if not p["shopify_enviado"]:
-            avisar = p["fase"] == ENVIADO and bool(numero)
+            avisar = bool(numero)
             fid = shopify.marcar_preparado(p["shopify_id"], numero, transportista, avisar=avisar)
             db.actualizar_pedido(pedido_id, {"shopify_enviado": 1, "shopify_fulfillment": fid,
                                              "shopify_seguimiento": numero if avisar else ""})
             db.anotar(pedido_id, "Marcado como Preparado en Shopify" + (" y avisado el cliente" if avisar else ""),
                       "Shopify")
-        elif p["fase"] == ENVIADO and numero and numero != p["shopify_seguimiento"] and p["shopify_fulfillment"]:
+        elif numero and numero != p["shopify_seguimiento"] and p["shopify_fulfillment"]:
             shopify.anadir_seguimiento(p["shopify_fulfillment"], numero, transportista)
             db.actualizar_pedido(pedido_id, {"shopify_seguimiento": numero})
             db.anotar(pedido_id, "Nº de seguimiento enviado al cliente desde Shopify", "Shopify")
@@ -314,8 +313,8 @@ def marcar_caja(pedido_id: int, linea_id: int, caja: Caja, u: dict = Depends(soc
 @app.post("/api/pedidos/{pedido_id}/shopify-sincronizar")
 def reintentar_shopify(pedido_id: int, _: dict = Depends(socio)):
     p = db.obtener_pedido(pedido_id)
-    if not p or p["fase"] < POR_ENVIAR:
-        raise HTTPException(400, "Solo se sincronizan con Shopify pedidos por enviar o enviados")
+    if not p or p["fase"] != ENVIADO:
+        raise HTTPException(400, "Solo se sincroniza el envío de pedidos marcados como enviados")
     aviso = sincronizar_shopify(pedido_id)
     if aviso:
         raise HTTPException(502, aviso)
@@ -372,6 +371,15 @@ def detalle_pedido(pedido_id: int, _: dict = Depends(socio)):
             aviso = "No se pudo consultar Shopify. Se muestran los datos guardados en el taller."
     return {"pedido": p, "permisos": sorted(permisos), "envios": expedicion.configurada(),
             "etiqueta": expedicion.obtener(pedido_id), "aviso": aviso}
+
+
+@app.get("/api/pedidos/{pedido_id}/abrir-shopify")
+def abrir_pedido_shopify(pedido_id: int, _: dict = Depends(socio)):
+    p = _pedido_existente(pedido_id)
+    url = shopify.url_admin_pedido(p["shopify_id"]) if p["shopify_id"] else ""
+    if not url:
+        raise HTTPException(404, "Este pedido no tiene un enlace válido a Shopify")
+    return RedirectResponse(url, status_code=302)
 
 
 @app.get("/api/pedidos/{pedido_id}/etiquetas-shopify")

@@ -87,6 +87,7 @@ function fila(p){
 }
 const list = document.getElementById('list');
 list.addEventListener('click', e => {
+  if (e.target.closest('a.action')) return;
   const a = e.target.closest('[data-accion]'); if (a) { e.stopPropagation(); return ejecutarAccion(a.dataset.accion); }
   const t = e.target.closest('.ticket'); if (t) abrir(t.dataset.id);
 });

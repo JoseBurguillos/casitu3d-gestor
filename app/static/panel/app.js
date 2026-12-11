@@ -86,17 +86,23 @@ function plazo(p){
   if (n === 2) return {txt:'Faltan 2 días', u:'var(--soon)', ub:'var(--soon-bg)', k:'soon'};
   return {txt:`Faltan ${n} días`, u:'var(--ok)', ub:'var(--ok-bg)', k:'ok'};
 }
-// La única acción de cada pedido: revisar el modelo, pasarlo de fase u ocultarlo cuando llegó bien.
+// Acción principal de la tarjeta según la fase del pedido.
 function accionDe(p){
   if (p.fase === 0) return p.modelo === 'generando'
     ? {txt:'Generando modelo…', tipo:'espera'}
     : {txt:'Revisar modelo', tipo:'revisar'};
-  if (p.fase === POR_ENVIAR) return {txt:'Marcar como enviado', tipo:'next'};
+  if (p.fase === POR_ENVIAR) return p.shopify_id
+    ? {txt:'Ir al pedido de Shopify', tipo:'shopify'}
+    : {txt:'Marcar como enviado', tipo:'next'};
   if (p.fase < POR_ENVIAR) return {txt:`Pasar a ${FASES[p.fase+1].n}`, tipo:'next'};
   return p.oculto ? {txt:'Volver a mostrar', tipo:'mostrar'} : {txt:'Llegó bien, ocultar', tipo:'ocultar'};
 }
+function enlacePedidoShopify(p, clase, texto = 'Ir al pedido de Shopify'){
+  return `<a class="${clase}" href="/api/pedidos/${p.id}/abrir-shopify" target="_blank" rel="noopener noreferrer">${esc(texto)}</a>`;
+}
 function botonAccion(p){
   const a = accionDe(p); if (!a) return '';
+  if (a.tipo === 'shopify') return enlacePedidoShopify(p, 'action', a.txt);
   return `<button class="action ${a.tipo==='revisar'?'':'next'}" data-accion="${p.id}" ${a.tipo==='espera'?'disabled':''}>${esc(a.txt)}</button>`;
 }
 function ejecutarAccion(id){
@@ -119,7 +125,6 @@ function mover(id, f){
   }
   guardarCambio(id, cambios, q => f === ENVIADO
     ? (q.shopify_seguimiento ? `Enviado. Shopify ha avisado a ${q.nombre} con el seguimiento` : `Pedido de ${q.cliente} enviado`)
-    : f === POR_ENVIAR && q.shopify_enviado ? `${q.cliente} por enviar: marcado como Preparado en Shopify`
     : `${q.cliente} pasó a ${FASES[f].n}`);
 }
 async function reintentarShopify(id){
@@ -191,7 +196,8 @@ function ficha(p){
       ${FASES.map((f,i)=>`<button data-fase="${i}" class="${i<p.fase?'done':i===p.fase?'now':''}" aria-pressed="${i===p.fase}" ${i===0&&!p.custom?'disabled':''}><i></i>${f.n}</button>`).join('')}
     </div>
     <div class="ficha-acciones">
-      <button class="btn btn-accent" id="gestionar">Editar pedido</button>
+      ${ac.tipo === 'shopify' ? enlacePedidoShopify(p, 'btn btn-accent', ac.txt) : ''}
+      <button class="btn ${ac.tipo === 'shopify' ? '' : 'btn-accent'}" id="gestionar">Editar pedido</button>
       <button class="btn" id="expedicion">Expedición y albarán</button>
       <label class="plazo-editar">Fecha límite del taller <input class="campo" type="date" id="fecha-limite" value="${esc(p.limite)}"></label>
     </div>
@@ -218,9 +224,9 @@ function ficha(p){
         <div class="kv"><span>Ciudad</span><span>${esc(p.ciudad)}</span></div>
         <label class="kv"><span>Nº de seguimiento</span></label>
         <input class="campo" id="tracking" value="${esc(p.seguimiento)}" placeholder="Lo verá el cliente al enviarse">
-        ${p.fase >= POR_ENVIAR && p.shopify_id ? (p.shopify_enviado
-          ? `<div class="kv"><span>Shopify</span><span style="color:var(--ok)">Preparado ✓${p.shopify_seguimiento ? ', cliente avisado' : ''}</span></div>`
-          : `<button class="btn btn-sm" onclick="reintentarShopify(${p.id})" style="align-self:flex-start">Marcar como Preparado en Shopify</button>`) : ''}
+        ${p.fase === ENVIADO && p.shopify_id ? (p.shopify_enviado
+          ? `<div class="kv"><span>Shopify</span><span style="color:var(--ok)">Envío sincronizado ✓${p.shopify_seguimiento ? ', cliente avisado' : ''}</span></div>`
+          : `<button class="btn btn-sm" onclick="reintentarShopify(${p.id})" style="align-self:flex-start">Reintentar sincronización del envío</button>`) : ''}
         <a class="linkbtn" href="/seguimiento/${p.id}" target="_blank" rel="noopener">Ver lo que ve el cliente</a>
         <h4 style="margin-top:8px">Actividad</h4>
         <ul class="log">${p.log.slice(0,8).map(l=>`<li><span>${esc(l.t)}</span><time>${esc(l.d)}</time></li>`).join('')}</ul>

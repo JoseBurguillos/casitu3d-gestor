@@ -4,7 +4,7 @@ import hmac
 import json
 from datetime import date
 
-from app import db, shopify
+from app import config, db, shopify
 
 SECRETO = b"secreto-de-test"
 
@@ -155,15 +155,14 @@ def test_flujo_completo_de_estados(cliente, monkeypatch):
     cliente.patch("/api/pedidos/1095", json={"fase": 2})               # imprimiendo -> En curso
     cliente.patch("/api/pedidos/1095", json={"fase": 3})               # pintando -> sigue En curso
     assert s.nombres == ["en_curso", "en_curso"]
-    p = cliente.patch("/api/pedidos/1095", json={"fase": 4}).json()    # por enviar -> Preparado, sin avisar
-    assert s.llamadas[-1][0] == "preparado" and s.llamadas[-1][2] == {"avisar": False}
-    assert p["shopify_enviado"] and p["shopify_seguimiento"] == ""
-    p = cliente.patch("/api/pedidos/1095", json={"fase": 5, "seguimiento": "PQ123"}).json()   # enviado
-    assert s.llamadas[-1][0] == "seguimiento" and s.llamadas[-1][1][1] == "PQ123"
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 4}).json()
+    assert p["fase"] == 4 and not p["shopify_enviado"] and not p["oculto"]
+    assert s.nombres == ["en_curso", "en_curso"]
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 5, "seguimiento": "PQ123"}).json()
+    assert s.llamadas[-1][0] == "preparado" and s.llamadas[-1][2] == {"avisar": True}
     assert p["shopify_seguimiento"] == "PQ123" and p["aviso"] == ""
-    # repetir no vuelve a avisar al cliente
     cliente.patch("/api/pedidos/1095", json={"seguimiento": "PQ123"})
-    assert s.nombres.count("seguimiento") == 1
+    assert s.nombres == ["en_curso", "en_curso", "preparado"]
 
 
 def test_enviar_directamente_prepara_y_avisa(cliente, monkeypatch):
@@ -188,8 +187,30 @@ def test_si_shopify_falla_se_guarda_y_se_puede_reintentar(cliente, monkeypatch):
     s = ShopifyFalso(monkeypatch, falla=True)
     enviar(cliente, PEDIDO)
     entrar(cliente)
-    p = cliente.patch("/api/pedidos/1095", json={"fase": 4}).json()
-    assert p["fase"] == 4 and not p["shopify_enviado"] and "caído" in p["aviso"]
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 5}).json()
+    assert p["fase"] == 5 and not p["shopify_enviado"] and "caído" in p["aviso"]
     s.falla = False
     p = cliente.post("/api/pedidos/1095/shopify-sincronizar").json()
     assert p["shopify_enviado"] is True
+
+def test_por_enviar_no_prepara_al_entrar_ni_al_reintentar(cliente, monkeypatch):
+    s = ShopifyFalso(monkeypatch)
+    enviar(cliente, PEDIDO)
+    entrar(cliente)
+    for datos in ({"fase": 4}, {"fase": 4}, {"seguimiento": "PQ45"}):
+        p = cliente.patch("/api/pedidos/1095", json=datos).json()
+        assert p["fase"] == 4 and not p["shopify_enviado"] and not p["oculto"]
+    assert cliente.post("/api/pedidos/1095/shopify-sincronizar").status_code == 400
+    assert s.nombres == []
+
+
+def test_enlace_shopify_usa_el_id_real_del_pedido_y_requiere_sesion(cliente, monkeypatch):
+    monkeypatch.setattr(config, "SHOPIFY_TIENDA", "casi-tu-3d.myshopify.com")
+    enviar(cliente, PEDIDO)
+    ruta = "/api/pedidos/1095/abrir-shopify"
+    assert cliente.get(ruta, follow_redirects=False).status_code == 401
+    entrar(cliente)
+    destino = cliente.get(ruta, follow_redirects=False)
+    assert destino.status_code == 302
+    assert destino.headers["location"] == "https://admin.shopify.com/store/casi-tu-3d/orders/999001"
+    assert destino.headers["Cache-Control"] == "private, no-store"

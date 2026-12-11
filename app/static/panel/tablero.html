@@ -120,6 +120,7 @@ document.getElementById('traer').onclick = async e => {
 document.getElementById('filters').onclick = e => { const b = e.target.closest('button'); if (!b) return; filtro = filtro===b.dataset.f ? 'visibles' : b.dataset.f; renderPagina(); };
 document.getElementById('q').oninput = e => { busqueda = e.target.value; renderPagina(); };
 board.addEventListener('click', e => {
+  if (e.target.closest('a.action')) return;
   const a = e.target.closest('[data-accion]'); if (a) { e.stopPropagation(); return ejecutarAccion(a.dataset.accion); }
   const c = e.target.closest('.card'); if (c) abrir(c.dataset.id);
 });
