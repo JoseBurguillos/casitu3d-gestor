@@ -198,7 +198,7 @@ function ficha(p){
     <div class="ficha-acciones">
       ${ac.tipo === 'shopify' ? enlacePedidoShopify(p, 'btn btn-accent', ac.txt) : ''}
       <button class="btn ${ac.tipo === 'shopify' ? '' : 'btn-accent'}" id="gestionar">Editar pedido</button>
-      <button class="btn" id="expedicion">Expedición y albarán</button>
+      <button class="btn" id="expedicion">Expedición</button>
       <label class="plazo-editar">Fecha límite del taller <input class="campo" type="date" id="fecha-limite" value="${esc(p.limite)}"></label>
     </div>
     ${p.custom ? `

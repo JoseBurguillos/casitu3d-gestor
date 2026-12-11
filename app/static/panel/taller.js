@@ -179,8 +179,7 @@ function moneda(total) {
 async function editarExpedicion(panel, detalle, dialogo) {
   const p = detalle.pedido;
   const base = '/api/pedidos/' + p.id;
-  panel.innerHTML = '<div class="btns" id="documentos-envio"><a class="btn btn-accent" href="' + base
-    + '/albaran" target="_blank" rel="noopener">Imprimir albarán</a></div>'
+  panel.innerHTML = '<div class="btns" id="documentos-envio"></div>'
     + '<p id="aviso-envio" class="muted" role="status">Consultando etiquetas…</p>'
     + '<details id="sendcloud-alternativa"><summary>Sendcloud · envío alternativo</summary>'
     + '<div id="gestor-etiquetas"></div></details>';
