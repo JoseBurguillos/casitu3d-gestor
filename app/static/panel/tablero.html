@@ -14,6 +14,8 @@
 <link rel="stylesheet" href="app.css">
 <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
 <style>
+.plazo-enviado strong{color:var(--ink)}
+.enviado-hoy{padding:1px 5px;border-radius:4px;background:var(--ok-bg);color:var(--ok);font-size:11px;font-weight:700}
 .board{display:grid;grid-template-columns:repeat(6,minmax(190px,1fr));gap:14px;overflow-x:auto;padding-bottom:8px}
 .col{display:flex;flex-direction:column;gap:10px;min-height:360px;border-radius:12px;padding:4px;transition:background .15s}
 .col.over{background:rgba(45,91,255,.07);outline:2px dashed rgba(45,91,255,.35);outline-offset:-2px}
@@ -89,13 +91,26 @@ window.renderPagina = function(){
     </section>`;
   }).join('');
 };
+const fechaMadrid = new Intl.DateTimeFormat('es-ES', {
+  timeZone:'Europe/Madrid', day:'2-digit', month:'2-digit', year:'numeric'
+});
+
+function fechaEnviada(dia){
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) return '<span>Fecha de envío sin registrar</span>';
+  const [anio, mes, fecha] = dia.split('-');
+  const texto = `${fecha}/${mes}/${anio}`;
+  return `<span>Enviado el</span> <strong><time datetime="${dia}">${texto}</time></strong>`
+    + (texto === fechaMadrid.format(new Date()) ? '<b class="enviado-hoy">HOY</b>' : '');
+}
+
 function card(p){
   const pl = plazo(p);
   return `<article class="card ${pl.k==='sent'?'sent':''} ${p.oculto?'is-hidden':''}" draggable="true" tabindex="0" data-id="${p.id}" style="--u:${pl.u}" aria-label="Pedido ${p.id} de ${esc(p.cliente)}">
     <header><h3>${esc(p.cliente)}</h3><span class="num">#${p.id}</span></header>
     ${miniaturasPedido(p)}
     <p class="prod">${esc(p.producto)}</p>
-    <p class="plazo"><strong>${pl.txt}</strong><span>${fecha(p.limite)}</span></p>
+    ${pl.k === 'sent' ? `<p class="plazo plazo-enviado">${fechaEnviada(p.enviado_el)}</p>`
+      : `<p class="plazo"><strong>${pl.txt}</strong><span>${fecha(p.limite)}</span></p>`}
     <p class="pedido-el">Pedido el ${fecha(p.creado)}</p>
     ${p.custom && p.fase<ENVIADO ? '<span class="tag">Personalizada</span>' : ''}
     ${p.cajas.total && p.fase<ENVIADO ? (p.cajas.hechas === p.cajas.total ? '<span class="tag tag-caja-ok">Caja hecha</span>' : '<span class="tag tag-caja">Caja pendiente</span>') : ''}

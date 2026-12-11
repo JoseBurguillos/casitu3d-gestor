@@ -9,7 +9,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from html import escape
 from zoneinfo import ZoneInfo
@@ -235,7 +235,7 @@ def cambiar_pedido(pedido_id: int, cambio: Cambio, u: dict = Depends(socio)):
             c["oculto"] = False
             c["enviado_el"] = None
         else:
-            c["enviado_el"] = date.today().isoformat()
+            c["enviado_el"] = datetime.now(ZoneInfo(config.ZONA_HORARIA)).date().isoformat()
         notas.append("Marcado como enviado" if c["fase"] == ENVIADO else f"Pasó a {FASES[c['fase']]}")
     if "oculto" in c and c["oculto"] != p["oculto"] and "fase" not in cambio.model_fields_set:
         notas.append("Entregado y ocultado" if c["oculto"] else "Vuelto a mostrar")
