@@ -49,6 +49,11 @@ async def arranque(_app):
             log.info("Shopify al arrancar: %s pedidos nuevos, %s fechas actualizadas", nuevos, actualizados)
         except Exception:
             log.exception("No se pudo sincronizar con Shopify al arrancar")
+        try:
+            corregidas = await asyncio.to_thread(shopify.recuperar_fechas_envio)
+            logging.getLogger("uvicorn.error").info("Shopify: %s fechas originales de envío recuperadas", corregidas)
+        except Exception:
+            log.exception("No se pudieron recuperar las fechas originales de envío")
     tarea = asyncio.create_task(revisar_correo_periodicamente()) if config.CORREOS_CADA_MIN > 0 else None
     push = asyncio.create_task(revisar_avisos_periodicamente())
     try:
@@ -235,7 +240,16 @@ def cambiar_pedido(pedido_id: int, cambio: Cambio, u: dict = Depends(socio)):
             c["oculto"] = False
             c["enviado_el"] = None
         else:
-            c["enviado_el"] = datetime.now(ZoneInfo(config.ZONA_HORARIA)).date().isoformat()
+            marca = datetime.now(ZoneInfo(config.ZONA_HORARIA)).date()
+            if p["shopify_id"] and shopify.configurado():
+                try:
+                    gid = shopify.id_pedido(p["shopify_id"])
+                    original = shopify.fechas_etiquetas([gid]).get(gid)
+                    if original:
+                        marca = min(marca, original)
+                except (RuntimeError, ValueError, httpx.HTTPError):
+                    log.warning("No se pudo consultar la fecha original de envío del pedido %s", pedido_id)
+            c["enviado_el"] = marca.isoformat()
         notas.append("Marcado como enviado" if c["fase"] == ENVIADO else f"Pasó a {FASES[c['fase']]}")
     if "oculto" in c and c["oculto"] != p["oculto"] and "fase" not in cambio.model_fields_set:
         notas.append("Entregado y ocultado" if c["oculto"] else "Vuelto a mostrar")

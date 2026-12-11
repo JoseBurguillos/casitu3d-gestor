@@ -10,10 +10,11 @@ Uso desde la terminal:
 import base64
 import hashlib
 import hmac
+import logging
 import re
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -22,6 +23,7 @@ import httpx
 from . import config, db, fases, fechas
 
 # --- Acceso a la API ------------------------------------------------------
+log = logging.getLogger(__name__)
 _token = {"valor": "", "caduca": 0.0}
 
 
@@ -317,6 +319,51 @@ def etiquetas_pedido(shopify_id: str) -> list[dict]:
                 documentos.append({"url": url, "empresa": tracking.get("company") or "",
                                    "numero": tracking.get("number") or ""})
     return documentos
+
+
+def fechas_etiquetas(pedidos: list[str]) -> dict[str, date]:
+    """Recupera compras de etiquetas activas. Una preparación manual puede no tener envío."""
+    r = graphql("""query($ids: [ID!]!) { nodes(ids: $ids) { ... on Order {
+      id
+      fulfillments(first: 10) {
+        status shippingLabel { id }
+        events(first: 20) { nodes { status happenedAt } }
+      }
+    } } }""", {"ids": [id_pedido(id_) for id_ in pedidos]})
+    recuperadas = {}
+    for pedido in r["nodes"]:
+        if not pedido:
+            continue
+        fechas_bultos = []
+        for envio in pedido["fulfillments"]:
+            if envio["status"] != "SUCCESS" or not envio["shippingLabel"]:
+                continue
+            compras = [_fecha_local(e["happenedAt"]) for e in envio["events"]["nodes"]
+                       if e["status"] == "LABEL_PURCHASED" and e.get("happenedAt")]
+            if compras:
+                fechas_bultos.append(min(compras))
+        if fechas_bultos:
+            recuperadas[pedido["id"]] = max(fechas_bultos)  # fecha del último bulto del pedido
+    return recuperadas
+
+
+def recuperar_fechas_envio() -> int:
+    # La instalación puede leer los pedidos creados en los últimos 60 días.
+    desde = datetime.now(ZoneInfo(config.ZONA_HORARIA)).date() - timedelta(days=59)
+    pedidos = db.pedidos_enviados_de_shopify(desde)
+    cambios = 0
+    for inicio in range(0, len(pedidos), 20):
+        lote = pedidos[inicio:inicio + 20]
+        try:
+            fechas = fechas_etiquetas([p["shopify_id"] for p in lote])
+        except (RuntimeError, ValueError, httpx.HTTPError):
+            log.exception("No se pudieron consultar las fechas de envío de un lote de Shopify")
+            continue
+        for p in lote:
+            marca = fechas.get(id_pedido(p["shopify_id"]))
+            if marca and db.guardar_fecha_original_envio(p["id"], marca):
+                cambios += 1
+    return cambios
 
 
 def permisos() -> set[str]:

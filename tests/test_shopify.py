@@ -2,7 +2,8 @@ import base64
 import hashlib
 import hmac
 import json
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from app import config, db, shopify
 
@@ -129,6 +130,7 @@ class ShopifyFalso:
     def __init__(self, monkeypatch, falla=False):
         self.llamadas, self.falla = [], falla
         monkeypatch.setattr(shopify, "configurado", lambda: True)
+        monkeypatch.setattr(shopify, "fechas_etiquetas", lambda _: {})
         monkeypatch.setattr(shopify, "reportar_fase", self._reg("en_curso"))
         monkeypatch.setattr(shopify, "marcar_preparado", self._reg("preparado", "gid://shopify/Fulfillment/1"))
         monkeypatch.setattr(shopify, "anadir_seguimiento", self._reg("seguimiento"))
@@ -214,3 +216,47 @@ def test_enlace_shopify_usa_el_id_real_del_pedido_y_requiere_sesion(cliente, mon
     assert destino.status_code == 302
     assert destino.headers["location"] == "https://admin.shopify.com/store/casi-tu-3d/orders/999001"
     assert destino.headers["Cache-Control"] == "private, no-store"
+
+def test_fecha_original_ignora_preparaciones_sin_etiqueta_y_etiquetas_anuladas(monkeypatch):
+    def envio(estado, etiqueta, eventos):
+        return {"status": estado, "shippingLabel": {"id": "test"} if etiqueta else None,
+                "events": {"nodes": [{"status": tipo, "happenedAt": dia} for tipo, dia in eventos]}}
+
+    r = {"nodes": [
+        {"id": "gid://shopify/Order/999001", "fulfillments": [
+            envio("SUCCESS", True, [("LABEL_PURCHASED", "2026-12-10T10:51:07Z"),
+                                    ("LABEL_PRINTED", "2026-12-11T09:00:00Z")]),
+            envio("CANCELLED", True, [("LABEL_PURCHASED", "2026-12-11T18:00:00Z")]),
+        ]},
+        {"id": "gid://shopify/Order/999002", "fulfillments": [
+            envio("SUCCESS", False, [("CONFIRMED", "2026-12-09T10:00:00Z")]),
+        ]},
+        None,
+    ]}
+    monkeypatch.setattr(shopify, "graphql", lambda *_: r)
+    assert shopify.fechas_etiquetas(["999001", "999002"]) == {
+        "gid://shopify/Order/999001": date(2026, 12, 10)
+    }
+
+
+def test_marcar_como_enviado_recupera_una_etiqueta_comprada_ayer(cliente, monkeypatch):
+    ShopifyFalso(monkeypatch)
+    enviar(cliente, PEDIDO)
+    entrar(cliente)
+    gid = PEDIDO["admin_graphql_api_id"]
+    ayer = datetime.now(ZoneInfo(config.ZONA_HORARIA)).date() - timedelta(days=1)
+    monkeypatch.setattr(shopify, "fechas_etiquetas", lambda _: {gid: ayer})
+    p = cliente.patch("/api/pedidos/1095", json={"fase": 5}).json()
+    assert p["enviado_el"] == ayer.isoformat()
+
+
+def test_reconciliar_fechas_corrige_pedidos_enviados_y_preserva_la_fase(cliente, monkeypatch):
+    enviar(cliente, PEDIDO)
+    db.actualizar_pedido(1095, {"fase": 5, "enviado_el": "2026-12-11", "oculto": True})
+    gid = PEDIDO["admin_graphql_api_id"]
+    monkeypatch.setattr(db, "pedidos_enviados_de_shopify", lambda _: [{"id": 1095, "shopify_id": gid}])
+    monkeypatch.setattr(shopify, "fechas_etiquetas", lambda _: {gid: date(2026, 12, 10)})
+    assert shopify.recuperar_fechas_envio() == 1
+    assert shopify.recuperar_fechas_envio() == 0
+    p = db.obtener_pedido(1095)
+    assert p["enviado_el"] == "2026-12-10" and p["fase"] == 5 and p["oculto"]

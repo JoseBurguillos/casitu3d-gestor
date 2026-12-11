@@ -6,6 +6,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from . import config
+from .fases import ENVIADO
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS usuarios (
@@ -271,6 +272,22 @@ def cambiar_fechas(pedido_id: int, desde: date, hasta: date) -> bool:
                         "WHERE id = ? AND limite_manual=0 AND (envio_desde <> ? OR envio_hasta <> ?)",
                         (desde.isoformat(), hasta.isoformat(), pedido_id, desde.isoformat(), hasta.isoformat()))
         return c.rowcount > 0
+
+
+def pedidos_enviados_de_shopify(desde: date) -> list[dict]:
+    with conectar() as con:
+        return [dict(f) for f in con.execute(
+            "SELECT id, shopify_id FROM pedidos WHERE fase=? AND creado>=? AND shopify_id<>'' ORDER BY creado DESC",
+            (ENVIADO, desde.isoformat()))]
+
+
+def guardar_fecha_original_envio(pedido_id: int, fecha: date) -> bool:
+    marca = fecha.isoformat()
+    with conectar() as con:
+        r = con.execute(
+            "UPDATE pedidos SET enviado_el=? WHERE id=? AND fase=? AND (enviado_el IS NULL OR enviado_el>?)",
+            (marca, pedido_id, ENVIADO, marca))
+        return r.rowcount > 0
 
 
 def existe_pedido(pedido_id: int) -> bool:
