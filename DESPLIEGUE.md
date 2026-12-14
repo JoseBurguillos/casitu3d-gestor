@@ -17,7 +17,7 @@ Desde entonces, cada vez que haya cambios basta con `git push` y Railway se actu
 ## 2. Railway (cuenta de tu socio)
 1. **New Project → Deploy from GitHub repo** → elegir `casitu3d-gestor`.
    Si no aparece, en Railway: *Configure GitHub App* y dar acceso a ese repositorio.
-2. Railway detecta Python y usa `railway.json`. El primer despliegue fallará por falta de variables: es normal.
+2. Railway compila Next.js y Python con el `Dockerfile` y usa `railway.json`. El primer despliegue fallará por falta de variables: es normal.
 3. **Volumen** (para que los pedidos no se borren en cada actualización):
    en el servicio → clic derecho / **+ New → Volume** → *Mount path*: `/data`.
 4. **Variables** (pestaña *Variables* → *Raw Editor*): copia el contenido de
@@ -47,3 +47,27 @@ Railway os dará un registro **CNAME** para cada uno; se añade en el proveedor 
 ```powershell
 .venv\Scripts\python -c "from app import shopify; print(shopify.graphql('{webhookSubscriptions(first:20){nodes{topic uri}}}'))"
 ```
+
+## Avisos móviles
+
+La suscripción se activa en cada dispositivo desde el menú del taller. En iPhone, abre el panel en Safari y usa Compartir → Añadir a pantalla de inicio. Después abre el icono y pulsa Activar avisos. El botón Enviar aviso de prueba comprueba la entrega en ese dispositivo.
+
+Los avisos de inactividad se activan al pasar tres días naturales en la misma fase. Puedes ajustar el plazo con `AVISO_SIN_MOVIMIENTO_DIAS`. El valor predeterminado de `CORREOS_CADA_MIN` es 5. El volumen persistente con la base del gestor conserva las suscripciones y la clave de firma.
+
+## Etiquetas de envío
+
+Para consultar tarifas y comprar una etiqueta de un bulto, configura una integración API de Sendcloud y las variables `SENDCLOUD_PUBLIC_KEY`, `SENDCLOUD_SECRET_KEY` y `SENDCLOUD_REMITENTE` en Railway. El remitente es un JSON con `name`, `address_line_1`, `postal_code`, `city` y `country_code`. Añade el número de calle en `house_number` si lo requiere el transportista. Debe haber un transportista activo con precios disponibles y un método de pago en Sendcloud.
+
+El gestor muestra las opciones con precio para el bulto y pide confirmación antes de comprar. Los servicios que requieren punto de recogida se excluyen. Si el servicio pide aduanas, completa la factura, los datos fiscales aplicables y la información de cada artículo antes de confirmar la compra. Podrás abrir el PDF aduanero desde la ficha. La etiqueta PDF y el seguimiento se guardan en la ficha. Marcad el pedido como enviado al entregar el paquete al transportista.
+
+Para destinos peninsulares, Desde **Expedición**, el enlace al pedido de Shopify permite comprar la etiqueta de Correos. Al volver a abrir la ficha, el gestor permite imprimir las etiquetas ya compradas allí. Para Canarias, Baleares, Ceuta, Melilla y destinos internacionales se muestra primero la consulta de tarifas de Sendcloud. En los demás destinos queda disponible como alternativa.
+
+## Modelos 3D para imprimir en color
+
+El botón **Para imprimir en color (3MF pintado)** convierte la textura del GLB de Meshy en un 3MF con cada zona
+pintada de un filamento del taller, que Bambu Studio y OrcaSlicer abren ya en color (Archivo → Abrir proyecto).
+Se prepara solo al terminar el modelo (unos 20 s y hasta ~800 MB de memoria en el servidor).
+Variables opcionales en Railway:
+- `FILAMENTOS`: `Nombre:#color` separados por comas. Tras `|`, otros colores que se imprimen con ese filamento
+  (el rubio, con el blanco); con `*` delante, los que solo se usan si encajan claramente.
+- `MODELO_COLORES`: máximo de filamentos a la vez (por defecto 4, los huecos del AMS).

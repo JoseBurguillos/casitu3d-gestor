@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!app/
+!app/**
+!web/
+!web/**
+web/node_modules
+web/out
+web/.next
+**/__pycache__

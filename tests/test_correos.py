@@ -21,9 +21,6 @@ class ZohoFalso:
             {"attachmentId": "a1", "attachmentName": "figura.jpg", "attachmentSize": 3},
             {"attachmentId": "a2", "attachmentName": "virus.exe", "attachmentSize": 3}])
         monkeypatch.setattr(zoho, "descargar_adjunto", lambda fid, mid, aid: b"JPG")
-        self.carpeta_enviados, self.hilos = [], {}      # lo que hay en Enviados y en cada conversación de Zoho
-        monkeypatch.setattr(zoho, "enviados", lambda limite=200: self.carpeta_enviados)
-        monkeypatch.setattr(zoho, "hilo", lambda tid: self.hilos.get(tid, []))
 
         def enviar(desde, para, asunto, cuerpo, archivos=None):
             self.enviados.append((desde, para, asunto, cuerpo))
@@ -203,26 +200,49 @@ def test_adjuntos_piden_sesion(cliente):
     assert cliente.get("/api/adjuntos/1").status_code == 401
 
 
+class GmailFalso:
+    """Imita la API de Gmail: mensajes por id, con la etiqueta SENT en los que enviamos desde gmail.com."""
+    def __init__(self, monkeypatch, mensajes):
+        self.mensajes, self.enviados = {m["id"]: m for m in mensajes}, []
+        monkeypatch.setattr(gmail, "configurado", lambda: True)
+        monkeypatch.setattr(gmail, "direccion", lambda: "casitu3d@gmail.com")
+        monkeypatch.setattr(gmail, "ids", lambda limite=100: [{"id": i} for i in reversed(self.mensajes)])
+        monkeypatch.setattr(gmail, "mensaje", lambda mid: self.mensajes[mid])
+        monkeypatch.setattr(gmail, "descargar_adjunto", lambda mid, aid: b"JPG")
+
+        def enviar(*a, **kw):
+            self.enviados.append((a, kw))
+            return {"id": f"enviado{len(self.enviados)}", "threadId": kw.get("hilo")}
+        monkeypatch.setattr(gmail, "enviar", enviar)
+
+
+def gmail_msg(mid, fecha_ms, texto, enviado=False, **extra):
+    de, para = ("casitu3d@gmail.com", "Carmen <carmen@ejemplo.com>") if enviado else ("carmen@ejemplo.com", "casitu3d@gmail.com")
+    return {"id": mid, "hilo": "t1", "de": de, "de_nombre": "" if enviado else "Carmen", "para": para,
+            "destinatarios": [("Carmen", "carmen@ejemplo.com")] if enviado else [("", "casitu3d@gmail.com")],
+            "enviado": enviado, "asunto": "Foto para la figura", "message_id": f"<{mid}@mail.gmail.com>",
+            "fecha_ms": fecha_ms, "texto": texto, "html": "", "adjuntos": [], **extra}
+
+
+RECIBIDO = 1796500000000          # MENSAJE["receivedTime"]
+MINUTO = 60 * 1000
+
+
+def utc(ms):
+    return correos.datetime.fromtimestamp(ms / 1000, correos.timezone.utc).replace(tzinfo=None).isoformat()
+
+
 def test_gmail_lee_adjunta_y_responde_en_el_hilo(cliente, monkeypatch, tmp_path):
     import base64
     monkeypatch.setattr(correos, "CARPETA", tmp_path / "correos")
     pedido()
-    m = {"id": "g1", "hilo": "t1", "de": "carmen@ejemplo.com", "de_nombre": "Carmen", "para": "casitu3d@gmail.com",
-         "asunto": "Foto para la figura", "message_id": "<abc@mail.gmail.com>", "fecha_ms": 1796500000000,
-         "texto": "Hola, os mando la foto del pedido #1047\n\nEl lun, 1 dic escribió:\n> antiguo", "html": "",
-         "adjuntos": [{"id": "a1", "nombre": "perro.jpg", "tamano": 3}, {"id": "a2", "nombre": "x.zip", "tamano": 3}]}
-    propio = {**m, "id": "g2", "de": "casitu3d@gmail.com"}
-    enviados = []
-    monkeypatch.setattr(gmail, "configurado", lambda: True)
-    monkeypatch.setattr(gmail, "direccion", lambda: "casitu3d@gmail.com")
-    monkeypatch.setattr(gmail, "listar", lambda limite=30: [m, propio])
-    monkeypatch.setattr(gmail, "mensaje", lambda mid: m)
-    monkeypatch.setattr(gmail, "descargar_adjunto", lambda mid, aid: b"JPG")
-    monkeypatch.setattr(gmail, "hilo", lambda tid: [])
-    monkeypatch.setattr(gmail, "enviar", lambda *a, **kw: enviados.append((a, kw)))
+    g = GmailFalso(monkeypatch, [gmail_msg(
+        "g1", RECIBIDO, "Hola, os mando la foto del pedido #1047\n\nEl lun, 1 dic escribió:\n> antiguo",
+        adjuntos=[{"id": "a1", "nombre": "perro.jpg", "tamano": 3}, {"id": "a2", "nombre": "x.zip", "tamano": 3}])])
     entrar(cliente)
-    assert cliente.get("/api/correos").json()["gmail"] is True
-    assert cliente.post("/api/correos/sincronizar").json() == {"nuevos": 1}          # el nuestro no entra
+    assert cliente.get("/api/conversaciones").json()["gmail"] is True
+    assert cliente.post("/api/correos/sincronizar").json() == {"nuevos": 1}
+    assert cliente.post("/api/correos/sincronizar").json() == {"nuevos": 0}          # no se duplica
     c = cliente.get("/api/correos").json()["correos"][0]
     assert c["origen"] == "gmail" and c["pedido_id"] == 1047
     c = cliente.get(f"/api/correos/{c['id']}").json()
@@ -231,103 +251,79 @@ def test_gmail_lee_adjunta_y_responde_en_el_hilo(cliente, monkeypatch, tmp_path)
     foto = base64.b64encode(b"PNG").decode()
     cliente.post(f"/api/correos/{c['id']}/adjuntos", json={"nombre": "boceto.png", "datos": foto})
     cliente.post(f"/api/correos/{c['id']}/enviar", json={"texto": "¡Recibida!"})
-    (para, asunto, texto), kw = enviados[0]
+    (para, asunto, texto), kw = g.enviados[0]
     assert (para, asunto, texto) == ("carmen@ejemplo.com", "Re: Foto para la figura", "¡Recibida!")
-    assert kw["hilo"] == "t1" and kw["responde_a"] == "<abc@mail.gmail.com>"
+    assert kw["hilo"] == "t1" and kw["responde_a"] == "<g1@mail.gmail.com>"
     assert kw["archivos"] == [("boceto.png", b"PNG", "image/png")]
+    # La copia que Gmail guarda en Enviados no aparece como otra respuesta
+    g.mensajes["enviado1"] = gmail_msg("enviado1", RECIBIDO + MINUTO, "¡Recibida!", enviado=True)
+    cliente.post("/api/correos/sincronizar")
+    hilo = cliente.get(f"/api/conversaciones/{c['id']}").json()
+    assert [m["via"] for m in hilo["mensajes"] if m["equipo"]] == ["gestor"]
 
 
 # --- Respondidos fuera del gestor -------------------------------------------------------
-RECIBIDO = 1796500000000          # MENSAJE["receivedTime"]
-HORA = 3600 * 1000
-
-
 def por_revisar(cliente):
-    return [c for c in cliente.get("/api/correos").json()["correos"]
-            if c["estado"] in ("nuevo", "borrador") and not c["respondido_fuera"]]
+    return [h for h in cliente.get("/api/conversaciones").json()["conversaciones"] if h["estado"] in ("nuevo", "borrador")]
 
 
-def test_zoho_respondido_desde_la_web_por_asunto(cliente, monkeypatch):
+def test_zoho_respondido_desde_la_web_y_el_cliente_vuelve_a_escribir(cliente, monkeypatch):
+    nuestro = {**MENSAJE, "messageId": "r1", "carpeta": "Sent", "fromAddress": "ayuda@casitu3d.com",
+               "toAddress": "Carmen &lt;carmen@ejemplo.com&gt;", "subject": "Re: Mi pedido",
+               "receivedTime": str(RECIBIDO + 30 * MINUTO)}
     z = ZohoFalso(monkeypatch, [MENSAJE])
-    # Una respuesta ANTERIOR al correo (otra conversación) no cuenta; la de después, con "RE: Re:", sí
-    z.carpeta_enviados = [
-        {"fromAddress": "ayuda@casitu3d.com", "toAddress": "&lt;carmen@ejemplo.com&gt;", "subject": "Re: Mi pedido",
-         "receivedTime": str(RECIBIDO - HORA)},
-        {"fromAddress": "ayuda@casitu3d.com", "toAddress": "otra@ejemplo.com", "subject": "Re: Mi pedido",
-         "receivedTime": str(RECIBIDO + HORA)}]
+    monkeypatch.setattr(zoho, "contenido", lambda fid, mid: {"m1": "¿Cuándo llega?", "r1": "Sale el lunes", "m3": "¿Y la caja?"}[mid])
     entrar(cliente)
     cliente.post("/api/correos/sincronizar")
-    assert len(por_revisar(cliente)) == 1                          # todavía nadie le ha contestado a Carmen
-    z.carpeta_enviados.append({"fromAddress": "ayuda@casitu3d.com", "toAddress": "Carmen &lt;Carmen@Ejemplo.com&gt;",
-                               "subject": "RE: Re: Mi pedido", "receivedTime": str(RECIBIDO + 2 * HORA)})
+    assert len(por_revisar(cliente)) == 1 and por_revisar(cliente)[0]["respondido"] is None
+    # Contestamos desde la web de Zoho: la conversación pasa a respondida, fuera del gestor
+    monkeypatch.setattr(zoho, "listar", lambda limite=200: [MENSAJE, nuestro])
     cliente.post("/api/correos/sincronizar")
-    c = cliente.get("/api/correos").json()["correos"][0]
-    assert por_revisar(cliente) == []
-    assert c["estado"] == "nuevo" and c["respondido_fuera"] == correos._cuando(RECIBIDO + 2 * HORA)
-    assert c["enviado_el"] is None and z.enviados == []           # no se confunde con lo enviado desde el gestor
-
-
-def test_zoho_respondido_en_la_conversacion_y_el_cliente_vuelve_a_escribir(cliente, monkeypatch):
-    z = ZohoFalso(monkeypatch, [{**MENSAJE, "threadId": "h1"}])
-    entrar(cliente)
+    h, = cliente.get("/api/conversaciones").json()["conversaciones"]
+    assert por_revisar(cliente) == [] and h["estado"] == "enviado"
+    assert h["respondido"] == {"via": "zoho", "fecha": utc(RECIBIDO + 30 * MINUTO), "autor": ""}
+    assert z.enviados == []
+    # El cliente vuelve a escribir después: otra vez por revisar
+    otro = {**MENSAJE, "messageId": "m3", "receivedTime": str(RECIBIDO + 60 * MINUTO)}
+    monkeypatch.setattr(zoho, "listar", lambda limite=200: [MENSAJE, nuestro, otro])
     cliente.post("/api/correos/sincronizar")
-    # Respondemos desde Zoho cambiando el asunto: se reconoce por la conversación
-    z.hilos["h1"] = [{"messageId": "m1", "fromAddress": "carmen@ejemplo.com", "receivedTime": str(RECIBIDO)},
-                     {"messageId": "r1", "fromAddress": "ayuda@casitu3d.com", "receivedTime": str(RECIBIDO + HORA)}]
-    # El cliente contesta a nuestra respuesta: ese correo nuevo tiene que quedar por revisar
-    nuevo = {**MENSAJE, "messageId": "m3", "threadId": "h1", "subject": "Re: Mi pedido", "receivedTime": str(RECIBIDO + 2 * HORA)}
-    z.hilos["h1"].append({"messageId": "m3", "fromAddress": "carmen@ejemplo.com", "receivedTime": str(RECIBIDO + 2 * HORA)})
-    monkeypatch.setattr(zoho, "listar", lambda limite=30: [nuevo, {**MENSAJE, "threadId": "h1"}])
-    cliente.post("/api/correos/sincronizar")
-    lista = {c["externo_id"]: c for c in cliente.get("/api/correos").json()["correos"]}
-    assert lista["m1"]["respondido_fuera"] == correos._cuando(RECIBIDO + HORA)
-    assert lista["m3"]["respondido_fuera"] == "" and [c["externo_id"] for c in por_revisar(cliente)] == ["m3"]
+    h, = por_revisar(cliente)
+    assert h["respondido"] is None and h["vista"] == "¿Y la caja?"
 
 
-def test_respondido_desde_el_gestor_no_se_toca(cliente, monkeypatch):
+def test_respondido_desde_el_gestor_con_autor(cliente, monkeypatch):
     z = ZohoFalso(monkeypatch, [MENSAJE])
     entrar(cliente)
     cliente.post("/api/correos/sincronizar")
-    cid = cliente.get("/api/correos").json()["correos"][0]["id"]
+    cid = por_revisar(cliente)[0]["id"]
     cliente.post(f"/api/correos/{cid}/enviar", json={"texto": "Hola Carmen"})
-    z.carpeta_enviados = [{"fromAddress": "ayuda@casitu3d.com", "toAddress": "carmen@ejemplo.com",
-                           "subject": "Re: Mi pedido", "receivedTime": str(RECIBIDO + HORA)}]
+    # Zoho guarda una copia en Enviados: se reconoce y no cuenta como respondido fuera
+    copia = {**MENSAJE, "messageId": "copia", "carpeta": "Sent", "fromAddress": "ayuda@casitu3d.com",
+             "toAddress": "carmen@ejemplo.com", "subject": "Re: Mi pedido",
+             "receivedTime": str(int(correos.datetime.now(correos.timezone.utc).timestamp() * 1000))}
+    monkeypatch.setattr(zoho, "listar", lambda limite=200: [MENSAJE, copia])
+    monkeypatch.setattr(zoho, "contenido", lambda fid, mid: "Hola Carmen" if mid == "copia" else "¿Cuándo llega?")
     cliente.post("/api/correos/sincronizar")
-    c = cliente.get(f"/api/correos/{cid}").json()
-    assert c["estado"] == "enviado" and c["respondido_fuera"] == ""
-
-
-def test_si_falla_la_comprobacion_los_correos_entran_igual(cliente, monkeypatch):
-    z = ZohoFalso(monkeypatch, [MENSAJE])
-    monkeypatch.setattr(zoho, "enviados", lambda limite=200: (_ for _ in ()).throw(RuntimeError("Zoho caído")))
-    entrar(cliente)
-    assert cliente.post("/api/correos/sincronizar").json() == {"nuevos": 1}
+    h, = cliente.get("/api/conversaciones").json()["conversaciones"]
+    assert h["estado"] == "enviado" and h["respondido"]["via"] == "gestor" and h["respondido"]["autor"] == "Socio"
+    assert len(z.enviados) == 1
 
 
 def test_gmail_respondido_desde_gmail(cliente, monkeypatch):
-    m = {"id": "g1", "hilo": "t1", "de": "carmen@ejemplo.com", "de_nombre": "Carmen", "para": "casitu3d@gmail.com",
-         "asunto": "Hola", "message_id": "<abc@mail.gmail.com>", "fecha_ms": RECIBIDO, "texto": "¿Cuándo llega?",
-         "html": "", "adjuntos": []}
-    otro = {**m, "id": "g3", "hilo": "t2", "fecha_ms": RECIBIDO + 3 * HORA}
-    hilos = {"t1": [{"id": "g1", "fecha_ms": RECIBIDO, "enviado": False},
-                    {"id": "g2", "fecha_ms": RECIBIDO + HORA, "enviado": True},          # respuesta desde gmail.com
-                    {"id": "g4", "fecha_ms": RECIBIDO + 2 * HORA, "enviado": False}],    # el cliente vuelve a escribir
-             "t2": [{"id": "g0", "fecha_ms": RECIBIDO - HORA, "enviado": True},          # respuesta antigua
-                    {"id": "g3", "fecha_ms": RECIBIDO + 3 * HORA, "enviado": False}]}
-    vuelve = {**m, "id": "g4", "fecha_ms": RECIBIDO + 2 * HORA}
-    monkeypatch.setattr(gmail, "configurado", lambda: True)
-    monkeypatch.setattr(gmail, "direccion", lambda: "casitu3d@gmail.com")
-    monkeypatch.setattr(gmail, "listar", lambda limite=30: [m, otro, vuelve])
-    monkeypatch.setattr(gmail, "mensaje", lambda mid: m)
-    monkeypatch.setattr(gmail, "hilo", lambda tid: hilos[tid])
+    GmailFalso(monkeypatch, [gmail_msg("g1", RECIBIDO, "¿Cuándo llega?"),
+                             gmail_msg("g2", RECIBIDO + 5 * MINUTO, "El lunes", enviado=True)])
+    entrar(cliente)
+    assert cliente.post("/api/correos/sincronizar").json() == {"nuevos": 1}
+    h, = cliente.get("/api/conversaciones").json()["conversaciones"]
+    assert h["estado"] == "enviado" and h["respondido"] == {"via": "gmail", "fecha": utc(RECIBIDO + 5 * MINUTO), "autor": ""}
+    hilo = cliente.get(f"/api/conversaciones/{h['id']}").json()
+    assert [(m["equipo"], m["via"]) for m in hilo["mensajes"]] == [(False, ""), (True, "gmail")]
+
+
+def test_gmail_no_mezcla_envios_a_varios(cliente, monkeypatch):
+    masivo = gmail_msg("g9", RECIBIDO + MINUTO, "Felices fiestas", enviado=True,
+                       destinatarios=[("", "carmen@ejemplo.com"), ("", "luis@ejemplo.com")])
+    GmailFalso(monkeypatch, [gmail_msg("g1", RECIBIDO, "¿Cuándo llega?"), masivo])
     entrar(cliente)
     cliente.post("/api/correos/sincronizar")
-    lista = {c["externo_id"]: c for c in cliente.get("/api/correos").json()["correos"]}
-    assert lista["g1"]["respondido_fuera"] == correos._cuando(RECIBIDO + HORA)
-    assert lista["g3"]["respondido_fuera"] == "" and lista["g4"]["respondido_fuera"] == ""
-    assert sorted(c["externo_id"] for c in por_revisar(cliente)) == ["g3", "g4"]
-
-
-def test_asunto_base():
-    assert correos._asunto_base("RE: Re:  Mi pedido") == correos._asunto_base("mi pedido") == "mi pedido"
-    assert correos._asunto_base("RV: Fwd: Hola &amp; adiós") == "hola & adiós"
+    assert len(por_revisar(cliente)) == 1

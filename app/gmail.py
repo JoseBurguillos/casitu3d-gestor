@@ -68,10 +68,15 @@ def _partes(parte: dict):
         yield from _partes(p)
 
 
+def ids(limite: int = 100) -> list[dict]:
+    """Últimos mensajes de la bandeja de entrada y de enviados (los nuestros, también desde gmail.com), solo ids."""
+    return _api("GET", "/messages", params={"q": "{in:inbox in:sent} newer_than:60d", "maxResults": limite}).get("messages", [])
+
+
 def listar(limite: int = 30) -> list[dict]:
     """Últimos correos de la bandeja de entrada que no enviamos nosotros, ya desglosados."""
-    ids = _api("GET", "/messages", params={"q": "in:inbox -from:me newer_than:60d", "maxResults": limite}).get("messages", [])
-    return [mensaje(m["id"]) for m in ids]
+    lista = _api("GET", "/messages", params={"q": "in:inbox -from:me newer_than:60d", "maxResults": limite}).get("messages", [])
+    return [mensaje(m["id"]) for m in lista]
 
 
 def mensaje(mid: str) -> dict:
@@ -89,15 +94,10 @@ def mensaje(mid: str) -> dict:
             html = _b64(cuerpo["data"]).decode("utf-8", "replace")
     nombre, correo = email.utils.parseaddr(cab.get("from", ""))
     return {"id": m["id"], "hilo": m["threadId"], "de": correo, "de_nombre": nombre, "para": cab.get("to", ""),
+            "destinatarios": [(n, d) for n, d in email.utils.getaddresses([cab.get("to", "")]) if "@" in d],
+            "enviado": "SENT" in (m.get("labelIds") or []),
             "asunto": cab.get("subject", ""), "message_id": cab.get("message-id", ""),
             "fecha_ms": int(m.get("internalDate", 0)), "texto": texto, "html": html, "adjuntos": adjuntos}
-
-
-def hilo(thread_id: str) -> list[dict]:
-    """Mensajes de una conversación (solo cabeceras): id, fecha en ms y si lo enviamos nosotros (etiqueta SENT)."""
-    t = _api("GET", f"/threads/{thread_id}", params={"format": "minimal"})
-    return [{"id": m["id"], "fecha_ms": int(m.get("internalDate", 0)), "enviado": "SENT" in (m.get("labelIds") or [])}
-            for m in t.get("messages", [])]
 
 
 def descargar_adjunto(mid: str, adjunto_id: str) -> bytes:

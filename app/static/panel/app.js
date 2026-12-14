@@ -11,7 +11,7 @@ const FASES = [
 ];
 const MESES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
 const MESES_L = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
-const HOY = new Date(); HOY.setHours(12,0,0,0);
+const hoyMadrid = () => new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Madrid'}).format(new Date());
 const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 
 let pedidos = [], yo = null;
@@ -19,9 +19,13 @@ let pedidos = [], yo = null;
 // --- Servidor -------------------------------------------------------------
 async function api(url, opciones = {}){
   const r = await fetch(url, {headers:{'Content-Type':'application/json'}, credentials:'same-origin', ...opciones});
-  if (r.status === 401 && document.body.dataset.page !== 'login'){ location.replace('index.html'); throw new Error('Sin sesión'); }
+  if (r.status === 401 && document.body.dataset.page !== 'login') {
+    sessionStorage.setItem('vuelta', location.pathname + location.search);
+    location.replace('index.html');
+    throw new Error('Sin sesión');
+  }
   const datos = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(datos.detail || 'Algo ha fallado. Inténtalo de nuevo.');
+  if (!r.ok) throw new Error(typeof datos.detail === 'string' ? datos.detail : 'Revisa los datos e inténtalo de nuevo.');
   return datos;
 }
 // Adapta un pedido del servidor a lo que usan las páginas.
@@ -53,18 +57,23 @@ async function guardarCambio(id, cambios, mensaje){
     if (p.aviso) toast(p.aviso, 7000); else if (mensaje) toast(mensaje(p));
   } catch (e) { toast(e.message); window.renderPagina?.(); }
 }
-async function cerrarSesion(){ await api('/api/logout', {method:'POST'}).catch(()=>{}); location.href = 'index.html'; }
+async function cerrarSesion(){
+  await quitarAvisosLocales().catch(() => {});
+  await api('/api/logout', {method:'POST'}).catch(()=>{});
+  sessionStorage.removeItem('vuelta');
+  location.href = 'index.html';
+}
 
 // --- Utilidades -----------------------------------------------------------
 const get = id => pedidos.find(p => p.id === +id);
 const fechaDe = f => new Date(f+'T12:00:00');
-const dias = f => Math.round((fechaDe(f) - HOY) / 864e5);
+const dias = f => Math.round((fechaDe(f) - fechaDe(hoyMadrid())) / 864e5);
 const fecha = f => { const d = fechaDe(f); return d.getDate()+' '+MESES[d.getMonth()]; };
 const fechaL = f => { const d = fechaDe(f); return d.getDate()+' de '+MESES_L[d.getMonth()]; };
 const euros = n => (n || 0).toLocaleString('es-ES',{minimumFractionDigits:2})+' €';
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
-const hoyTexto = () => cap(HOY.toLocaleDateString('es-ES',{weekday:'long', day:'numeric', month:'long'}));
+const hoyTexto = () => cap(fechaDe(hoyMadrid()).toLocaleDateString('es-ES',{weekday:'long', day:'numeric', month:'long'}));
 const POR_ENVIAR = 4, ENVIADO = 5;   // índices de FASES
 const activos = () => pedidos.filter(p => p.fase < ENVIADO);
 
@@ -77,18 +86,19 @@ function plazo(p){
   if (n === 2) return {txt:'Faltan 2 días', u:'var(--soon)', ub:'var(--soon-bg)', k:'soon'};
   return {txt:`Faltan ${n} días`, u:'var(--ok)', ub:'var(--ok-bg)', k:'ok'};
 }
-// La única acción de cada pedido: revisar el modelo, pasarlo de fase u ocultarlo cuando llegó bien.
+// Acción principal de la tarjeta según la fase del pedido.
 function accionDe(p){
   if (p.fase === 0) return p.modelo === 'generando'
     ? {txt:'Generando modelo…', tipo:'espera'}
     : {txt:'Revisar modelo', tipo:'revisar'};
-  if (p.fase === POR_ENVIAR) return {txt:'Marcar como enviado', tipo:'next'};
+  if (p.fase === POR_ENVIAR) return p.shopify_id
+    ? {txt:'Ir al pedido de Shopify', tipo:'shopify'}
+    : {txt:'Marcar como enviado', tipo:'next'};
   if (p.fase < POR_ENVIAR) return {txt:`Pasar a ${FASES[p.fase+1].n}`, tipo:'next'};
   return p.oculto ? {txt:'Volver a mostrar', tipo:'mostrar'} : {txt:'Llegó bien, ocultar', tipo:'ocultar'};
 }
-function botonAccion(p){
-  const a = accionDe(p); if (!a) return '';
-  return `<button class="action ${a.tipo==='revisar'?'':'next'}" data-accion="${p.id}" ${a.tipo==='espera'?'disabled':''}>${esc(a.txt)}</button>`;
+function enlacePedidoShopify(p, clase, texto = 'Ir al pedido de Shopify'){
+  return `<a class="${clase}" href="/api/pedidos/${p.id}/abrir-shopify" target="_blank" rel="noopener noreferrer">${esc(texto)}</a>`;
 }
 function ejecutarAccion(id){
   const p = get(id), a = accionDe(p); if (!a) return;
@@ -110,7 +120,6 @@ function mover(id, f){
   }
   guardarCambio(id, cambios, q => f === ENVIADO
     ? (q.shopify_seguimiento ? `Enviado. Shopify ha avisado a ${q.nombre} con el seguimiento` : `Pedido de ${q.cliente} enviado`)
-    : f === POR_ENVIAR && q.shopify_enviado ? `${q.cliente} por enviar: marcado como Preparado en Shopify`
     : `${q.cliente} pasó a ${FASES[f].n}`);
 }
 async function reintentarShopify(id){
@@ -122,27 +131,6 @@ async function reintentarShopify(id){
 }
 
 // --- Menú lateral ---------------------------------------------------------
-function pintarMenu(){
-  const side = document.getElementById('side'); if (!side) return;
-  const pag = document.body.dataset.page;
-  const revisar = pedidos.filter(p => p.modelo === 'revisar' && p.fase === 0).length;
-  const hoy = activos().filter(p => dias(p.limite) <= 0).length;
-  const L = (href,k,txt,extra='') => `<a href="${href}" ${pag===k?'aria-current="page"':''}>${txt}${extra?`<small>${extra}</small>`:''}</a>`;
-  side.innerHTML = `
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Casi Tú 3D</div>
-    <nav class="nav">
-      ${L('tablero.html','tablero','Tablero', revisar ? `${revisar} por revisar` : '')}
-      ${L('pendientes.html','pendientes','Pendientes', String(activos().length))}
-      ${L('calendario.html','calendario','Calendario', hoy ? `${hoy} para hoy` : '')}
-      ${L('correos.html','correos','Correos', window.correosPorRevisar ? `${window.correosPorRevisar} por revisar` : '')}
-    </nav>
-    <div class="side-foot">
-      ${yo ? `<span>Hola, ${esc(yo.nombre)}</span>` : ''}
-      <a class="linkbtn" href="/seguimiento" target="_blank" rel="noopener">Ver página de seguimiento</a>
-      <button class="linkbtn" onclick="cerrarSesion()">Cerrar sesión</button>
-    </div>`;
-}
-
 // --- Ficha del pedido -----------------------------------------------------
 let abierto = null;
 function montarFicha(){
@@ -155,7 +143,8 @@ function montarFicha(){
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && abierto) cerrar(); });
 }
 function abrir(id){
-  abierto = +id; ficha(get(id));
+  const pedido = get(id); if (!pedido) return;
+  abierto = +id; ficha(pedido);
   const s = document.getElementById('sheet'); s.classList.add('on'); s.setAttribute('aria-hidden','false');
   document.getElementById('scrim').classList.add('on'); s.querySelector('.x').focus();
 }
@@ -172,11 +161,17 @@ function ficha(p){
   document.getElementById('sheet-in').innerHTML = `
     <div class="sheet-top"><span>Pedido #${p.id}</span><button class="x" aria-label="Cerrar ficha">×</button></div>
     <div class="row">
-      <div><h2>${esc(p.cliente)}</h2><p class="sum">Pedido el ${fechaL(p.creado)}, ${euros(p.precio)} pagado</p></div>
+      <div><h2>${esc(p.cliente)}</h2><p class="sum">Pedido el ${fechaL(p.creado)}, ${euros(p.precio)}</p></div>
       <div class="due" style="--u:${pl.u};--ub:${pl.ub}"><strong>${dueTxt}</strong><span>Fecha límite de envío: ${fechaL(p.limite)}</span></div>
     </div>
     <div class="phases" role="group" aria-label="Cambiar fase">
       ${FASES.map((f,i)=>`<button data-fase="${i}" class="${i<p.fase?'done':i===p.fase?'now':''}" aria-pressed="${i===p.fase}" ${i===0&&!p.custom?'disabled':''}><i></i>${f.n}</button>`).join('')}
+    </div>
+    <div class="ficha-acciones">
+      ${ac.tipo === 'shopify' ? enlacePedidoShopify(p, 'btn btn-accent', ac.txt) : ''}
+      <button class="btn ${ac.tipo === 'shopify' ? '' : 'btn-accent'}" id="gestionar">Editar pedido</button>
+      <button class="btn" id="expedicion">Expedición</button>
+      <label class="plazo-editar">Fecha límite del taller <input class="campo" type="date" id="fecha-limite" value="${esc(p.limite)}"></label>
     </div>
     ${p.custom ? `
     <section class="panel meshy-panel">
@@ -201,9 +196,9 @@ function ficha(p){
         <div class="kv"><span>Ciudad</span><span>${esc(p.ciudad)}</span></div>
         <label class="kv"><span>Nº de seguimiento</span></label>
         <input class="campo" id="tracking" value="${esc(p.seguimiento)}" placeholder="Lo verá el cliente al enviarse">
-        ${p.fase >= POR_ENVIAR && p.shopify_id ? (p.shopify_enviado
-          ? `<div class="kv"><span>Shopify</span><span style="color:var(--ok)">Preparado ✓${p.shopify_seguimiento ? ', cliente avisado' : ''}</span></div>`
-          : `<button class="btn btn-sm" onclick="reintentarShopify(${p.id})" style="align-self:flex-start">Marcar como Preparado en Shopify</button>`) : ''}
+        ${p.fase === ENVIADO && p.shopify_id ? (p.shopify_enviado
+          ? `<div class="kv"><span>Shopify</span><span style="color:var(--ok)">Envío sincronizado ✓${p.shopify_seguimiento ? ', cliente avisado' : ''}</span></div>`
+          : `<button class="btn btn-sm" onclick="reintentarShopify(${p.id})" style="align-self:flex-start">Reintentar sincronización del envío</button>`) : ''}
         <a class="linkbtn" href="/seguimiento/${p.id}" target="_blank" rel="noopener">Ver lo que ve el cliente</a>
         <h4 style="margin-top:8px">Actividad</h4>
         <ul class="log">${p.log.slice(0,8).map(l=>`<li><span>${esc(l.t)}</span><time>${esc(l.d)}</time></li>`).join('')}</ul>
@@ -212,6 +207,11 @@ function ficha(p){
 
   const s = document.getElementById('sheet-in');
   s.querySelector('.x').onclick = cerrar;
+  s.querySelector('#gestionar').onclick = () => fichaGestion(p.id);
+  s.querySelector('#expedicion').onclick = () => fichaGestion(p.id,'enviar');
+  s.querySelector('#fecha-limite').onchange = e => {
+    if (e.target.value) guardarCambio(p.id, {envio_hasta:e.target.value}, () => 'Fecha límite guardada');
+  };
   s.querySelectorAll('.phases button').forEach(b => b.onclick = () => mover(p.id, +b.dataset.fase));
   const ap = document.getElementById('aprobar'); if (ap) ap.onclick = () => mover(p.id, 1);
   if (p.custom) cargarModelos(p.id);
@@ -222,14 +222,36 @@ function ficha(p){
 
 // Una línea del pedido con lo que rellenó el cliente: fotos, instrucciones, color de la base…
 const esUrl = v => /^https?:\/\//.test(String(v));
+const fotosDeCliente = l => Object.entries(l.atributos || {}).filter(([,v]) => esUrl(v) && String(v).includes('/uploads/'));
+function miniatura(l){
+  const fotos = fotosDeCliente(l);
+  const origen = l.personalizada ? (fotos.find(([k]) => /^foto principal/i.test(k)) || fotos[0])?.[1] : l.imagen;
+  return esUrl(origen) ? '<img class="foto-producto" src="' + esc(origen) + '" alt="' + esc(l.producto)
+    + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '';
+}
+async function cambiarFaseLinea(pid, lid, valor) {
+  try {
+    const p = await api('/api/pedidos/' + pid + '/lineas/' + lid + '/estado',{method:'PUT',
+      body:JSON.stringify({fase:valor === '' ? null : Number(valor)})});
+    _ponerPedido(p);
+    toast('Estado del producto guardado');
+  } catch(e) { toast(e.message); if (abierto === pid) ficha(get(pid)); }
+}
+
 function linea(l, pid){
   const at = Object.entries(l.atributos || {});
   const fotos = at.filter(([,v]) => esUrl(v)), otros = at.filter(([,v]) => !esUrl(v));
   const instr = otros.find(([k]) => /instrucc/i.test(k));
   return `<div class="linea">
-    <div class="item"><div>${l.cantidad > 1 ? l.cantidad+' × ' : ''}${esc(l.producto)}<small>${esc(l.variante || 'Sin variante')}</small></div><div>${euros(l.precio)}</div></div>
+    <div class="item"><div class="producto-con-foto">${miniatura(l)}<span>${l.cantidad > 1 ? l.cantidad+' × ' : ''}${esc(l.producto)}<small>${esc(l.variante || 'Sin variante')}</small></span></div><div>${euros(l.precio)}</div></div>
     ${fotos.length ? `<div class="fotos">${fotos.map(([k,v]) => `<a href="${esc(v)}" target="_blank" rel="noopener" title="${esc(k)}"><img src="${esc(v)}" alt="${esc(k)}" loading="lazy"><span>${esc(k)}</span></a>`).join('')}</div>` : ''}
     ${l.personalizada ? '' : '<span class="modelo-fijo">Modelo fijo de catálogo: no se genera</span>'}
+    <label class="estado-producto">Estado en el taller
+      <select class="campo" onchange="cambiarFaseLinea(${pid},${l.id},this.value)">
+        <option value="">Sigue la fase del pedido</option>
+        ${FASES.slice(1,5).map((fase,i) => '<option value="' + (i+1) + '" ' + (l.fase_producto === i+1 ? 'selected' : '') + '>' + fase.n + '</option>').join('')}
+      </select>
+    </label>
     ${l.lleva_caja ? `<label class="caja ${l.caja_hecha ? 'ok' : ''}"><input type="checkbox" ${l.caja_hecha ? 'checked' : ''} onchange="marcarCaja(${pid}, ${l.id}, this.checked)"> Caja hecha</label>` : ''}
     ${instr ? `<p class="instr">${esc(instr[1])}</p>` : ''}
     ${otros.filter(x => x !== instr).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
@@ -261,8 +283,9 @@ async function cargarModelos(pid){
   } catch (e) { caja.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
 }
 function bloqueMeshy(p, l, ms){
-  const at = Object.entries(l.atributos || {});
-  const foto = at.find(([k,v]) => /^foto principal/i.test(k) && esUrl(v)) || at.find(([,v]) => esUrl(v));
+  const fotos = fotosDeCliente(l);
+  const foto = fotos.find(([k]) => /^foto principal/i.test(k)) || fotos[0];
+  const cuellos = /pareja/i.test(l.producto) ? 2 : /familia/i.test(l.producto) ? 0 : 1;
   const bocetos = ms.filter(m => m.tipo !== 'modelo' && m.estado === 'SUCCEEDED' && m.archivo);
   const actual = bocetos[bocetos.length - 1];
   const modelo = [...ms].reverse().find(m => m.tipo === 'modelo' && m.estado === 'SUCCEEDED' && m.archivo);
@@ -286,6 +309,7 @@ function bloqueMeshy(p, l, ms){
       </div>
       <div class="btns">
         <button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'modelo3d')">${modelo ? 'Volver a crear el 3D' : 'Boceto bien: crear modelo 3D'} (30 créditos)</button>
+        ${modelo && cuellos ? '<button class="btn" onclick="abrirCorte(' + modelo.id + ',' + cuellos + ')">Preparar cabeza y cuerpo</button>' : ''}
         <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')">Boceto nuevo desde las fotos (3 créditos)</button>
       </div>
       ${modelo ? `<div class="descargas">
@@ -347,13 +371,11 @@ function figura(p, figId='fig', stageId='stage'){
 
 let tt; function toast(m, ms = 2600){ const t = document.getElementById('toast'); if (!t) return; t.textContent = m; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), ms); }
 
-// Arranque de las páginas del panel: cargar datos del servidor y pintar.
-if (document.body.dataset.page !== 'login'){
-  montarFicha();
-  document.addEventListener('DOMContentLoaded', () =>
-    cargar().then(() => {
-      window.renderPagina?.();
-      const pendiente = sessionStorage.getItem('abrir');          // venir desde Correos -> "Ver pedido"
-      if (pendiente && get(pendiente)) { sessionStorage.removeItem('abrir'); abrir(pendiente); }
-    }).catch(e => toast(e.message)));
-}
+
+// Interfaz entre las vistas React y las herramientas de edición del taller.
+window.taller = {
+  api, cargar, abrir, montarFicha, cerrarSesion, controlesPwa, figura, toast,
+  mover, ejecutarAccion, accionDe, plazo, fecha, dias, fotosDeCliente,
+  fases: FASES,
+  estado: () => ({ pedidos: [...pedidos], usuario: yo }),
+};

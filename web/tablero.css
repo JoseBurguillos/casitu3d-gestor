@@ -1,0 +1,10 @@
+.board{display:grid;grid-template-columns:repeat(6,minmax(190px,1fr));gap:14px;overflow-x:auto;padding-bottom:8px}
+.col{display:flex;flex-direction:column;gap:10px;min-height:360px;border-radius:12px;padding:4px;transition:background .15s}
+.col.over{background:rgba(45,91,255,.07);outline:2px dashed rgba(45,91,255,.35);outline-offset:-2px}
+.col-head{padding:0 4px 4px}
+.col-head .spool{height:4px;border-radius:4px;background:var(--pc);margin-bottom:10px}
+.col-head div{display:flex;justify-content:space-between;align-items:baseline}
+.col-head h2{font-family:var(--f-display);font-size:15px;font-weight:700;margin:0}
+.col-head span{color:var(--faint);font-weight:500}
+.col-head p{margin:2px 0 0;font-size:12px;color:var(--faint)}
+.empty{color:var(--faint);font-size:12.5px;padding:18px 8px;text-align:center;border:1px dashed var(--line);border-radius:10px;background:rgba(255,255,255,.5);margin:0}

@@ -1,6 +1,7 @@
-from datetime import date
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
-from app import db, fechas
+from app import config, db, fechas, main
 from app.main import vista_cliente
 
 from .conftest import entrar
@@ -66,12 +67,27 @@ def test_enviar_y_ocultar(cliente):
     nuevo_pedido()
     entrar(cliente)
     p = cliente.patch("/api/pedidos/1047", json={"fase": 5}).json()
-    assert p["enviado_el"] == date.today().isoformat()
+    assert p["enviado_el"] == datetime.now(ZoneInfo(config.ZONA_HORARIA)).date().isoformat()
     p = cliente.patch("/api/pedidos/1047", json={"oculto": True}).json()
     assert p["oculto"] is True
     # si vuelve a producción, deja de estar oculto
     p = cliente.patch("/api/pedidos/1047", json={"fase": 3}).json()
     assert p["oculto"] is False and p["enviado_el"] is None
+
+
+def test_enviado_guarda_la_fecha_de_madrid_y_la_mantiene_al_ocultarlo(cliente, monkeypatch):
+    class Reloj(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 10, 23, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    nuevo_pedido(fase=4)
+    entrar(cliente)
+    monkeypatch.setattr(main, "datetime", Reloj)
+    p = cliente.patch("/api/pedidos/1047", json={"fase": 5}).json()
+    assert p["enviado_el"] == "2026-12-11"
+    p = cliente.patch("/api/pedidos/1047", json={"oculto": True}).json()
+    assert p["enviado_el"] == "2026-12-11"
 
 
 def test_catalogo_no_va_a_revisar_modelo(cliente):

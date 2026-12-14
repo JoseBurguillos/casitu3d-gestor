@@ -1,0 +1,11 @@
+{
+  "name": "casitu3d-taller",
+  "private": true,
+  "scripts": { "build": "next build --webpack" },
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "lucide-react": "^0.577.0"
+  }
+}
