@@ -53,11 +53,21 @@ MESHY_API_KEY = os.environ.get("MESHY_API_KEY", "")
 MESHY_MODELO_IMAGEN = os.environ.get("MESHY_MODELO_IMAGEN", "nano-banana")   # boceto y cambios: nano-banana (3) o nano-banana-2 (6)
 MESHY_MODELO_3D = os.environ.get("MESHY_MODELO_3D", "latest")                  # 3D con color: latest (30) o meshy-6-lite (15)
 MESHY_AUTO = os.environ.get("MESHY_AUTO", "1") == "1"   # generar el boceto solo al entrar un pedido nuevo
+# Filamentos del taller para pintar el 3MF de impresión en color. Tras | otros colores que se imprimen con ese
+# filamento (pelo rubio -> blanco); con * los que solo se usan si encajan claramente.
+FILAMENTOS = os.environ.get("FILAMENTOS", "Blanco:#F2F2F2|#C0AC8A,Piel:#F3C9A8,Negro:#1E1E1E,Marrón:#6B4226,"
+                                          "*Rojo:#C8102E,*Azul marino:#1B2A4A,*Amarillo:#F5C400")
+MODELO_COLORES = int(os.environ.get("MODELO_COLORES", "4"))    # máximo de filamentos a la vez (huecos del AMS)
 
 # Zoho Mail (correos de ayuda@, pedidos@, administracion@)
 ZOHO_CLIENT_ID = os.environ.get("ZOHO_CLIENT_ID", "")
 ZOHO_CLIENT_SECRET = os.environ.get("ZOHO_CLIENT_SECRET", "")
 ZOHO_REFRESH_TOKEN = os.environ.get("ZOHO_REFRESH_TOKEN", "")
+
+# Gmail (casitu3d@gmail.com), conectado por OAuth: python -m app.gmail conectar
+GMAIL_CLIENT_ID = os.environ.get("GMAIL_CLIENT_ID", "")
+GMAIL_CLIENT_SECRET = os.environ.get("GMAIL_CLIENT_SECRET", "")
+GMAIL_REFRESH_TOKEN = os.environ.get("GMAIL_REFRESH_TOKEN", "")
 
 # IA que prepara los borradores de respuesta (Claude Haiku: la más barata)
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")

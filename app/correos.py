@@ -12,7 +12,7 @@ from datetime import date, datetime
 
 import anthropic
 
-from . import config, db, fechas, zoho
+from . import config, db, fechas, gmail, zoho
 
 log = logging.getLogger("casitu3d.correos")
 CONOCIMIENTO = config.BASE / "conocimiento.md"
@@ -62,8 +62,15 @@ TIPOS_IMAGEN = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"
 def iniciar():
     with db.conectar() as con:
         con.executescript(ESQUEMA)
+        if "ref_mensaje" not in {r["name"] for r in con.execute("PRAGMA table_info(correos)")}:
+            con.execute("ALTER TABLE correos ADD COLUMN ref_mensaje TEXT DEFAULT ''")   # Message-ID, para responder en el hilo
         if "adjuntos_ok" not in {r["name"] for r in con.execute("PRAGMA table_info(correos)")}:
             con.execute("ALTER TABLE correos ADD COLUMN adjuntos_ok INTEGER NOT NULL DEFAULT 0")   # ya descargados
+        if "hilo" not in {r["name"] for r in con.execute("PRAGMA table_info(correos)")}:
+            con.execute("ALTER TABLE correos ADD COLUMN hilo TEXT DEFAULT ''")   # conversación de Zoho (threadId)
+        if "respondido_fuera" not in {r["name"] for r in con.execute("PRAGMA table_info(correos)")}:
+            # fecha de nuestra respuesta enviada fuera del gestor (web o móvil de Zoho/Gmail); el estado no cambia
+            con.execute("ALTER TABLE correos ADD COLUMN respondido_fuera TEXT DEFAULT ''")
         if "historial" not in {r["name"] for r in con.execute("PRAGMA table_info(correos)")}:
             con.execute("ALTER TABLE correos ADD COLUMN historial TEXT DEFAULT ''")
             for r in con.execute("SELECT id, cuerpo FROM correos").fetchall():   # separar los ya guardados
@@ -116,7 +123,7 @@ def actualizar(cid: int, **campos):
 def guardar(c: dict) -> int | None:
     """Guarda un correo nuevo; devuelve su id, o None si ya estaba."""
     campos = ["origen", "externo_id", "carpeta_id", "de", "de_nombre", "para", "asunto", "fecha", "cuerpo", "historial",
-              "pedido_id"]
+              "pedido_id", "ref_mensaje", "hilo"]
     with db.conectar() as con:
         cur = con.execute(f"INSERT OR IGNORE INTO correos ({', '.join(campos)}) VALUES ({', '.join('?' * len(campos))})",
                           [c.get(k) for k in campos])
@@ -159,9 +166,136 @@ def formulario_shopify(texto: str) -> dict | None:
 
 
 # --- Traer correos de Zoho --------------------------------------------------------
-def sincronizar() -> int:
-    if not zoho.configurado():
+def configurado() -> bool:
+    return zoho.configurado() or gmail.configurado()
+
+
+def _limpiar(remitente: str, nombre: str, asunto: str, texto: str) -> tuple[str, str, str, str]:
+    """Formulario de la tienda -> cliente real; devuelve (remitente, nombre, asunto, texto)."""
+    if remitente.lower() == "mailer@shopify.com" and (fs := formulario_shopify(texto)):
+        remitente, nombre, texto = fs["de"], fs["de_nombre"] or nombre, fs["cuerpo"]
+        if texto.startswith("Motivo:"):
+            asunto = f"Formulario web: {texto.splitlines()[0].replace('Motivo: ', '')}"
+        if fs["pedido"]:
+            texto = f"Número de pedido indicado: {fs['pedido']}\n" + texto
+    return remitente, nombre, asunto, texto
+
+
+def _tras_guardar(cid: int | None) -> int:
+    if not cid:
         return 0
+    try:
+        traer_adjuntos(cid)
+    except Exception as e:
+        log.warning("No se pudieron traer los adjuntos del correo %s: %s", cid, e)
+    if ia_configurada():
+        try:
+            preparar_borrador(cid)
+        except Exception as e:
+            log.warning("No se pudo preparar el borrador del correo %s: %s", cid, e)
+    return 1
+
+
+def sincronizar() -> int:
+    nuevos = 0
+    if zoho.configurado():
+        nuevos += _sincronizar_zoho()
+    if gmail.configurado():
+        nuevos += _sincronizar_gmail()
+    try:
+        marcar_respondidos_fuera()
+    except Exception as e:
+        log.warning("No se pudo comprobar qué correos se respondieron fuera del gestor: %s", e)
+    return nuevos
+
+
+# --- Respondidos fuera del gestor ---------------------------------------------------
+def _asunto_base(asunto: str) -> str:
+    """'RE: Re: Mi pedido' -> 'mi pedido', para reconocer la respuesta por el asunto."""
+    return re.sub(r"^\s*((re|rv|fw|fwd|aw)\s*:\s*)+", "", html.unescape(asunto or ""), flags=re.IGNORECASE).strip().lower()
+
+
+def _ms(fecha: str) -> int:
+    return int(datetime.fromisoformat(fecha).timestamp() * 1000)
+
+
+def _cuando(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000).isoformat(timespec="minutes")
+
+
+def _sin_responder(origen: str) -> list[dict]:
+    """Correos por revisar de los últimos 60 días (los más viejos ya no se miran)."""
+    limite = datetime.fromtimestamp(datetime.now().timestamp() - 60 * 86400).isoformat(timespec="minutes")
+    with db.conectar() as con:
+        return [dict(r) for r in con.execute(
+            "SELECT * FROM correos WHERE origen = ? AND estado IN ('nuevo', 'borrador') "
+            "AND COALESCE(respondido_fuera, '') = '' AND fecha >= ?", (origen, limite))]
+
+
+def _respuesta_zoho(c: dict, enviados: list[dict], propias: set[str]) -> int | None:
+    """Fecha (ms) de un correo nuestro posterior al del cliente: en su conversación, o dirigido a él con su asunto."""
+    desde = _ms(c["fecha"])
+    if c.get("hilo"):
+        mensajes = zoho.hilo(c["hilo"])
+        cliente = next((m for m in mensajes if str(m.get("messageId")) == c["externo_id"]), None)
+        desde = int(cliente["receivedTime"]) if cliente else desde
+        for m in mensajes:
+            if html.unescape(m.get("fromAddress") or "").lower() in propias and int(m.get("receivedTime") or 0) > desde:
+                return int(m["receivedTime"])
+    for m in enviados:
+        if (c["de"].lower() in html.unescape(m.get("toAddress") or "").lower() and int(m.get("receivedTime") or 0) > desde
+                and _asunto_base(m.get("subject")) == _asunto_base(c["asunto"])):
+            return int(m["receivedTime"])
+    return None
+
+
+def _respuesta_gmail(c: dict) -> int | None:
+    """Fecha (ms) de un mensaje con la etiqueta SENT en la conversación, posterior al del cliente."""
+    if not c["carpeta_id"]:
+        return None
+    mensajes = gmail.hilo(c["carpeta_id"])
+    cliente = next((m for m in mensajes if m["id"] == c["externo_id"]), None)
+    desde = cliente["fecha_ms"] if cliente else _ms(c["fecha"])
+    return next((m["fecha_ms"] for m in mensajes if m["enviado"] and m["fecha_ms"] > desde), None)
+
+
+def marcar_respondidos_fuera() -> int:
+    """Marca los correos por revisar a los que ya respondimos desde la web o el móvil de Zoho o Gmail.
+    Si el cliente vuelve a escribir después, ese correo nuevo sigue por revisar: nuestra respuesta es anterior."""
+    marcados = 0
+    if zoho.configurado() and (pendientes := _sin_responder("zoho")):
+        propias = {d.lower() for d in zoho.cuenta()["direcciones"]}
+        enviados = zoho.enviados(200)
+        for c in pendientes:
+            if ms := _respuesta_zoho(c, enviados, propias):
+                actualizar(c["id"], respondido_fuera=_cuando(ms))
+                marcados += 1
+    if gmail.configurado():
+        for c in _sin_responder("gmail"):
+            if ms := _respuesta_gmail(c):
+                actualizar(c["id"], respondido_fuera=_cuando(ms))
+                marcados += 1
+    return marcados
+
+
+def _sincronizar_gmail() -> int:
+    propia, nuevos = gmail.direccion().lower(), 0
+    for m in gmail.listar(30):
+        if m["de"].lower() == propia:
+            continue
+        texto = m["texto"] or zoho.texto_plano(m["html"])
+        remitente, nombre, asunto, texto = _limpiar(m["de"], m["de_nombre"], m["asunto"], texto)
+        texto, historial = separar_cita(texto)
+        cid = guardar({"origen": "gmail", "externo_id": m["id"], "carpeta_id": m["hilo"], "ref_mensaje": m["message_id"],
+                       "de": remitente, "de_nombre": nombre, "para": propia, "asunto": asunto,
+                       "fecha": datetime.fromtimestamp(m["fecha_ms"] / 1000).isoformat(timespec="minutes"),
+                       "cuerpo": texto[:20000], "historial": historial[:20000],
+                       "pedido_id": buscar_pedido(remitente, asunto, texto)})
+        nuevos += _tras_guardar(cid)
+    return nuevos
+
+
+def _sincronizar_zoho() -> int:
     propias = {d.lower() for d in zoho.cuenta()["direcciones"]}
     nuevos = 0
     for m in zoho.listar(30):
@@ -169,31 +303,21 @@ def sincronizar() -> int:
         if remitente.lower() in propias:
             continue                                   # correos que enviamos nosotros
         texto = zoho.texto_plano(zoho.contenido(m["folderId"], m["messageId"]))
-        nombre, asunto = html.unescape(m.get("sender", "")), html.unescape(m.get("subject", ""))
-        if remitente.lower() == "mailer@shopify.com" and (fs := formulario_shopify(texto)):
-            remitente, nombre, texto = fs["de"], fs["de_nombre"] or nombre, fs["cuerpo"]
-            asunto = f"Formulario web: {texto.splitlines()[0].replace('Motivo: ', '')}" if texto.startswith("Motivo:") else asunto
-            if fs["pedido"]:
-                texto = f"Número de pedido indicado: {fs['pedido']}\n" + texto
+        remitente, nombre, asunto, texto = _limpiar(remitente, html.unescape(m.get("sender", "")),
+                                                    html.unescape(m.get("subject", "")), texto)
         recibido = datetime.fromtimestamp(int(m.get("receivedTime", 0)) / 1000).isoformat(timespec="minutes")
         destinatarios = html.unescape(m.get("toAddress") or "").lower()
         para = next((d for d in propias if d in destinatarios and d != zoho.cuenta()["principal"]), zoho.cuenta()["principal"])
         texto, historial = separar_cita(texto)
         cid = guardar({"origen": "zoho", "externo_id": str(m["messageId"]), "carpeta_id": str(m["folderId"]),
-                       "de": remitente, "de_nombre": nombre, "para": para,
+                       "hilo": str(m.get("threadId") or ""), "de": remitente, "de_nombre": nombre, "para": para,
                        "asunto": asunto, "fecha": recibido, "cuerpo": texto[:20000], "historial": historial[:20000],
                        "pedido_id": buscar_pedido(remitente, asunto, texto)})
-        if cid:
-            nuevos += 1
-            try:
-                traer_adjuntos(cid)
-            except Exception as e:
-                log.warning("No se pudieron traer los adjuntos del correo %s: %s", cid, e)
-            if ia_configurada():
-                try:
-                    preparar_borrador(cid)
-                except Exception as e:
-                    log.warning("No se pudo preparar el borrador del correo %s: %s", cid, e)
+        if not cid and m.get("threadId"):            # los guardados antes de tener la columna, o que ahora forman hilo
+            with db.conectar() as con:
+                con.execute("UPDATE correos SET hilo = ? WHERE origen = 'zoho' AND externo_id = ? AND COALESCE(hilo, '') = ''",
+                            (str(m["threadId"]), str(m["messageId"])))
+        nuevos += _tras_guardar(cid)
     return nuevos
 
 
@@ -297,14 +421,21 @@ def _guardar_adjunto(cid: int, sentido: str, nombre: str, datos: bytes, pendient
 def traer_adjuntos(cid: int):
     """Descarga de Zoho las fotos y PDFs que mandó el cliente (una sola vez por correo)."""
     c = obtener(cid)
-    if not c or c["adjuntos_ok"] or c["origen"] != "zoho" or not zoho.configurado():
+    if not c or c["adjuntos_ok"]:
         return
-    for a in zoho.adjuntos(c["carpeta_id"], c["externo_id"]):
-        nombre = a.get("attachmentName") or "adjunto"
-        if _tipo(nombre) == "application/octet-stream" or int(a.get("attachmentSize") or 0) > MAX_ADJUNTO:
+    if c["origen"] == "zoho" and zoho.configurado():
+        lista = [(a.get("attachmentName") or "adjunto", int(a.get("attachmentSize") or 0),
+                  lambda a=a: zoho.descargar_adjunto(c["carpeta_id"], c["externo_id"], str(a["attachmentId"])))
+                 for a in zoho.adjuntos(c["carpeta_id"], c["externo_id"])]
+    elif c["origen"] == "gmail" and gmail.configurado():
+        lista = [(a["nombre"], int(a["tamano"] or 0), lambda a=a: gmail.descargar_adjunto(c["externo_id"], a["id"]))
+                 for a in gmail.mensaje(c["externo_id"])["adjuntos"]]
+    else:
+        return
+    for nombre, tamano, descargar in lista:
+        if _tipo(nombre) == "application/octet-stream" or tamano > MAX_ADJUNTO:
             continue                                     # solo imágenes y PDF de tamaño razonable
-        datos = zoho.descargar_adjunto(c["carpeta_id"], c["externo_id"], str(a["attachmentId"]))
-        _guardar_adjunto(cid, "recibido", nombre, datos, pendiente=False)
+        _guardar_adjunto(cid, "recibido", nombre, descargar(), pendiente=False)
     actualizar(cid, adjuntos_ok=1)
 
 
@@ -332,7 +463,11 @@ def enviar(cid: int, texto: str, usuario: str) -> dict:
     asunto = c["asunto"] if c["asunto"].lower().startswith("re:") else f"Re: {c['asunto']}"
     pendientes = [a for a in listar_adjuntos(cid) if a["pendiente"]]
     archivos = [(a["nombre"], (CARPETA / obtener_adjunto(a["id"])["archivo"]).read_bytes()) for a in pendientes]
-    zoho.enviar(c["para"], c["de"], asunto, texto, archivos)
+    if c["origen"] == "gmail":
+        gmail.enviar(c["de"], asunto, texto, hilo=c["carpeta_id"], responde_a=c.get("ref_mensaje") or "",
+                     archivos=[(n, d, _tipo(n)) for n, d in archivos])
+    else:
+        zoho.enviar(c["para"], c["de"], asunto, texto, archivos)
     with db.conectar() as con:
         con.execute("UPDATE adjuntos SET pendiente = 0 WHERE correo_id = ? AND pendiente = 1", (cid,))
     actualizar(cid, estado="enviado", borrador=texto, enviado_el=datetime.now().isoformat(timespec="minutes"),

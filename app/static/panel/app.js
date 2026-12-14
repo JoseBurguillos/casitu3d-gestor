@@ -286,13 +286,22 @@ function bloqueMeshy(p, l, ms){
       </div>
       <div class="btns">
         <button class="btn btn-dark" onclick="accionMeshy(${p.id}, ${l.id}, 'modelo3d')">${modelo ? 'Volver a crear el 3D' : 'Boceto bien: crear modelo 3D'} (30 créditos)</button>
-        ${modelo ? `<a class="btn" href="${img(modelo)}?descargar=1">Descargar GLB (con color)</a>` : ''}
         <button class="btn" onclick="accionMeshy(${p.id}, ${l.id}, 'boceto')">Boceto nuevo desde las fotos (3 créditos)</button>
-        ${modelo && modelo.mf3 ? `<a class="btn" href="/api/modelos/${modelo.id}/mf3?descargar=1">Descargar 3MF</a>` : ''}
-        ${modelo && modelo.extra ? `<a class="btn" href="/api/modelos/${modelo.id}/extra?descargar=1">Descargar STL (sin color)</a>` : ''}
-      </div>` : ''}
+      </div>
+      ${modelo ? `<div class="descargas">
+        <a class="btn btn-accent" href="/api/modelos/${modelo.id}/color?descargar=1" onclick="preparandoColor(this)" title="3MF con cada zona pintada de un filamento: se abre en Bambu Studio ya en color">Para imprimir en color (3MF pintado)</a>
+        <a class="btn" href="${img(modelo)}?descargar=1" title="GLB con la textura de Meshy: para verlo en 3D en el ordenador. Bambu Studio no usa su color">Para ver en 3D (GLB)</a>
+        ${modelo.extra ? `<a class="btn" href="/api/modelos/${modelo.id}/extra?descargar=1" title="STL: solo la forma, sin ningún color">Solo forma (STL)</a>` : ''}
+      </div>
+      ${modelo.filamentos?.length ? `<p class="filamentos">Filamentos del 3MF en color: ${modelo.filamentos.map((f, i) =>
+        `<span><i style="background:${esc(f.color)}"></i>${i + 1}. ${esc(f.nombre)} (${Math.round(f.parte * 100)}%)</span>`).join('')}</p>` : ''}` : ''}` : ''}
     ${ms.some(m => m.instrucciones) ? `<details class="historial"><summary>Cambios pedidos</summary><ul>${ms.filter(m => m.instrucciones).map(m => `<li>${esc(m.instrucciones)}</li>`).join('')}</ul></details>` : ''}
   </div>`;
+}
+function preparandoColor(a){
+  if (a.dataset.avisado) return;
+  a.dataset.avisado = 1;
+  toast('Preparando el 3MF en color: la primera vez tarda hasta un minuto', 6000);
 }
 async function accionMeshy(pid, lid, accion){
   let body;

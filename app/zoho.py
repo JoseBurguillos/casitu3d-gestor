@@ -66,6 +66,27 @@ def carpeta_entrada() -> str:
     raise RuntimeError("No encuentro la bandeja de entrada")
 
 
+def carpeta_enviados() -> str:
+    for f in _api("GET", f"/accounts/{cuenta()['id']}/folders")["data"]:
+        if f.get("folderType") == "Sent":            # el tipo, no el nombre: una carpeta del usuario puede llamarse igual
+            return f["folderId"]
+    raise RuntimeError("No encuentro la carpeta de enviados")
+
+
+def enviados(limite: int = 200) -> list[dict]:
+    """Últimos correos que enviamos (desde la web de Zoho, el móvil o el gestor), solo cabeceras."""
+    datos = _api("GET", f"/accounts/{cuenta()['id']}/messages/view",
+                 params={"folderId": carpeta_enviados(), "limit": limite, "sortorder": "false"})
+    return datos.get("data", [])
+
+
+def hilo(thread_id: str) -> list[dict]:
+    """Todos los correos de una conversación, también los que enviamos nosotros."""
+    datos = _api("GET", f"/accounts/{cuenta()['id']}/messages/view",
+                 params={"threadId": thread_id, "includesent": "true", "limit": 100})
+    return datos.get("data", [])
+
+
 def listar(limite: int = 50) -> list[dict]:
     """Últimos correos de la bandeja de entrada (solo cabeceras)."""
     datos = _api("GET", f"/accounts/{cuenta()['id']}/messages/view",

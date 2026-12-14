@@ -40,3 +40,10 @@ Desde entonces, cada vez que haya cambios basta con `git push` y Railway se actu
 ## 4. Dominios propios (cuando queráis)
 En Railway → *Settings → Networking → Custom Domain*: añadir `panel.casitu3d.com` y `seguimiento.casitu3d.com`.
 Railway os dará un registro **CNAME** para cada uno; se añade en el proveedor donde tenéis el dominio casitu3d.
+
+**Importante:** con dominio propio, Railway redirige la dirección `*.up.railway.app` al dominio nuevo, y Shopify
+**no sigue redirecciones**: los pedidos dejarían de entrar solos. Al cambiar de dominio, apuntad los avisos al nuevo
+(hoy: `https://produccion.casitu3d.com/webhooks/shopify`). Comprobar a dónde apuntan:
+```powershell
+.venv\Scripts\python -c "from app import shopify; print(shopify.graphql('{webhookSubscriptions(first:20){nodes{topic uri}}}'))"
+```

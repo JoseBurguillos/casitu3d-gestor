@@ -41,6 +41,6 @@ Al pasar un pedido a **Enviado** en el panel, te pedirá el número de seguimien
 ## 6. Pedidos automáticos (cuando esté en Railway)
 Los pedidos nuevos entran solos mediante un aviso (webhook). Shopify necesita una dirección pública, así que se activa al subir la app:
 ```
-python -m app.shopify webhooks https://panel.casitu3d.com/webhooks/shopify
+python -m app.shopify webhooks https://produccion.casitu3d.com/webhooks/shopify
 ```
 Mientras tanto, el botón **Traer pedidos de Shopify** hace lo mismo a mano.

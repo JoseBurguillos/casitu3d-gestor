@@ -12,7 +12,7 @@
 .aviso{max-width:980px;padding:14px 16px;border-radius:10px;background:var(--soon-bg);color:#7A3E00;font-size:13.5px;margin:0 0 18px}
 .bandeja{display:grid;grid-template-columns:minmax(280px,380px) 1fr;gap:18px;align-items:start}
 .lista{display:flex;flex-direction:column;gap:6px;max-height:calc(100vh - 230px);overflow-y:auto;padding-right:4px}
-.item-correo{position:relative;display:block;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:11px 12px 11px 16px;overflow:hidden}
+.item-correo{position:relative;display:block;flex-shrink:0;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:11px 12px 11px 16px;overflow:hidden}
 .item-correo::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--u, var(--line))}
 .item-correo:hover{border-color:#C5CDD8}
 .item-correo[aria-current]{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
@@ -25,6 +25,9 @@
 .chip-c.delicado{background:var(--late-bg);color:var(--late)}
 .chip-c.pedido{background:var(--accent-bg);color:var(--accent)}
 .chip-c.ok{background:var(--ok-bg);color:var(--ok)}
+.chip-c.fuera{background:var(--fuera-bg);color:var(--fuera)}
+.bandeja{--fuera:#6D28D9;--fuera-bg:#F1EBFE}
+.aviso-fuera{margin:0;padding:10px 12px;border-radius:8px;font-size:13px;background:var(--fuera-bg);color:var(--fuera)}
 .detalle{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:22px 24px;display:flex;flex-direction:column;gap:16px;min-height:300px}
 .detalle h2{font-family:var(--f-display);font-size:22px;margin:0;letter-spacing:-.01em}
 .meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
@@ -74,13 +77,19 @@
 const CAT = {estado_pedido:'Dónde está mi pedido', plazos:'Plazos', cambio_diseno:'Cambio de diseño', cancelacion:'Cancelación',
              queja:'Queja', factura:'Factura', otro:'Otro'};
 const DELICADAS = ['cancelacion','queja','factura'];
-const VISTAS = [{k:'revisar', n:'Por revisar', f:c => c.estado==='nuevo' || c.estado==='borrador'},
-                {k:'enviado', n:'Enviados', f:c => c.estado==='enviado'},
+// Respondido fuera = contestado desde la web o el móvil de Zoho/Gmail (lo detecta el gestor al revisar el correo).
+const fuera = c => (c.estado==='nuevo' || c.estado==='borrador') && !!c.respondido_fuera;
+const VISTAS = [{k:'revisar', n:'Por revisar', f:c => (c.estado==='nuevo' || c.estado==='borrador') && !c.respondido_fuera},
+                {k:'enviado', n:'Respondidos', f:c => c.estado==='enviado' || fuera(c)},
                 {k:'descartado', n:'Descartados', f:c => c.estado==='descartado'},
                 {k:'todos', n:'Todos', f:() => true}];
 let correos = [], vista = 'revisar', actual = null, estado = {};
 const corta = f => { const d = new Date(f); return isNaN(d) ? f : d.toLocaleDateString('es-ES', {day:'numeric', month:'short'}) + ' ' + d.toTimeString().slice(0,5); };
 const alias = a => (a || '').split('@')[0].replace(/^./, x => x.toUpperCase());
+const proveedor = c => c.origen === 'gmail' ? 'Gmail' : 'Zoho';
+const borde = c => DELICADAS.includes(c.categoria) && !fuera(c) && c.estado!=='enviado' ? 'var(--late)'
+  : c.estado==='enviado' ? 'var(--ok)' : fuera(c) ? 'var(--fuera)' : c.urgente ? 'var(--soon)' : 'var(--line)';
+const fechaCorta = f => { const d = new Date(f); return isNaN(d) ? '' : d.toLocaleDateString('es-ES', {day:'numeric', month:'short'}); };
 
 async function cargarCorreos(){
   const r = await api('/api/correos');
@@ -91,6 +100,7 @@ async function cargarCorreos(){
 window.renderPagina = function(){
   pintarMenu();
   const av = [];
+  if (!estado.gmail) av.push('<b>Gmail aún no está conectado.</b> Los correos que lleguen solo a casitu3d@gmail.com no aparecen aquí.');
   if (!estado.zoho) av.push('<b>Zoho aún no está conectado.</b> En cuanto lo esté, aquí aparecerán los correos de ayuda@, pedidos@ y administracion@.');
   if (!estado.ia) av.push('<b>Falta la clave de la IA.</b> Los correos se verán, pero sin borrador preparado.');
   document.getElementById('avisos').innerHTML = av.map(t => `<p class="aviso">${t}</p>`).join('');
@@ -98,14 +108,15 @@ window.renderPagina = function(){
     `<button data-v="${v.k}" aria-pressed="${vista===v.k}"><b>${correos.filter(v.f).length}</b>${v.n}</button>`).join('')}</div>`;
   const lista = correos.filter(VISTAS.find(v => v.k===vista).f);
   document.getElementById('lista').innerHTML = lista.map(c => `
-    <button class="item-correo" data-id="${c.id}" ${actual===c.id?'aria-current="true"':''} style="--u:${DELICADAS.includes(c.categoria)?'var(--late)':c.urgente?'var(--soon)':c.estado==='enviado'?'var(--ok)':'var(--line)'}">
+    <button class="item-correo" data-id="${c.id}" ${actual===c.id?'aria-current="true"':''} style="--u:${borde(c)}">
       <span class="fila"><b>${esc(c.de_nombre || c.de)}</b><time>${corta(c.fecha)}</time></span>
       <p class="as">${esc(c.asunto || '(sin asunto)')}</p>
       <span class="chips">
-        <span class="chip-c">${esc(alias(c.para))}</span>
+        <span class="chip-c">${c.origen === 'gmail' ? 'Gmail' : esc(alias(c.para))}</span>
         ${c.categoria ? `<span class="chip-c ${DELICADAS.includes(c.categoria)?'delicado':''}">${CAT[c.categoria] || c.categoria}</span>` : ''}
         ${c.pedido_id ? `<span class="chip-c pedido">#${c.pedido_id}</span>` : ''}
-        ${c.estado==='enviado' ? '<span class="chip-c ok">Respondido</span>' : ''}
+        ${c.estado==='enviado' ? `<span class="chip-c ok" title="Respondido desde el gestor">Respondido aquí · ${fechaCorta(c.enviado_el)}</span>`
+          : fuera(c) ? `<span class="chip-c fuera" title="Respondido desde ${proveedor(c)}, fuera del gestor">Respondido en ${proveedor(c)} · ${fechaCorta(c.respondido_fuera)}</span>` : ''}
       </span>
     </button>`).join('') || '<p class="muted" style="padding:14px">No hay correos aquí.</p>';
 };
@@ -124,6 +135,8 @@ async function abrirCorreo(id){
     <div class="cuerpo">${esc(c.cuerpo)}</div>
     ${miniaturas(c.adjuntos.filter(a => a.sentido === 'recibido'), 'Fotos y archivos que ha enviado')}
     ${c.historial ? `<details class="historial-c"><summary>Ver conversación anterior</summary><div class="cuerpo">${esc(c.historial)}</div></details>` : ''}
+    ${c.estado==='enviado' ? `<p class="nota-ia" style="background:var(--ok-bg);color:var(--ok)"><b>Respondido desde el gestor</b> por ${esc(c.revisado_por)} el ${corta(c.enviado_el)}.</p>`
+      : fuera(c) ? `<p class="aviso-fuera"><b>Ya respondido fuera del gestor</b>, desde ${proveedor(c)}, el ${corta(c.respondido_fuera)}. No hace falta contestar otra vez; si quieres, puedes enviar otra respuesta o descartarlo.</p>` : ''}
     ${c.nota_ia ? `<p class="nota-ia ${delicado?'roja':''}"><b>${delicado ? 'Ojo: ' + (CAT[c.categoria]||'') + '. ' : 'Nota de la IA: '}</b>${esc(c.nota_ia)}</p>` : ''}
     <div class="borrador">
       <label for="texto">${cerrado ? (c.estado==='enviado' ? `Respuesta enviada por ${esc(c.revisado_por)}` : 'Descartado') : 'Respuesta (puedes editarla antes de enviar)'}</label>

@@ -5,18 +5,20 @@ Flujo por cada figura personalizada:
                  + instrucciones del cliente + prompt con nuestro estilo           (≈3 créditos)
   2. cambios  -> Image to Image sobre el último boceto con lo que pidáis en el chat  (≈3 créditos)
   3. modelo   -> Image to 3D desde el boceto aprobado: GLB, STL y 3MF                (30 créditos)
+  4. color    -> el GLB se convierte aquí en un 3MF pintado con nuestros filamentos (gratis, ver color3d.py)
 
 Los enlaces de Meshy caducan a los 3 días, así que cada resultado se descarga a DATOS/modelos.
 """
 import base64
 import logging
 import mimetypes
+import threading
 from datetime import datetime
 from pathlib import Path
 
 import httpx
 
-from . import config, db
+from . import color3d, config, db
 
 log = logging.getLogger("casitu3d.meshy")
 BASE = "https://api.meshy.ai/openapi"
@@ -236,6 +238,22 @@ def _descargar(url: str, nombre: str) -> str:
     return nombre
 
 
+def _preparar_color(glb: str):
+    """Crea ya el 3MF para imprimir en color, para que al descargarlo no haya que esperar."""
+    try:
+        color3d.asegurar(CARPETA / glb)
+    except Exception as e:
+        log.warning("No se pudo preparar el 3MF en color de %s: %s", glb, e)
+
+
+def archivo_color(m: dict) -> Path:
+    return color3d.asegurar(CARPETA / m["archivo"])
+
+
+def filamentos(m: dict) -> list[dict]:
+    return color3d.filamentos_usados(CARPETA / m["archivo"]) if m["tipo"] == "modelo" and m["archivo"] else []
+
+
 def _url_estado(m: dict) -> str:
     return f"{BASE}/v1/{'image-to-3d' if m['tipo'] == 'modelo' else 'image-to-image'}/{m['meshy_id']}"
 
@@ -260,6 +278,7 @@ def actualizar_pendientes(pedido_id: int) -> list[dict]:
                 _actualizar(m["id"], estado=estado, progreso=100, archivo=archivo, extra=stl, mf3=mf3, miniatura=mini,
                             creditos=t.get("consumed_credits", m["creditos"]))
                 db.anotar(pedido_id, "Meshy terminó el modelo 3D", "Meshy")
+                threading.Thread(target=_preparar_color, args=(archivo,), daemon=True).start()
             elif estado == "SUCCEEDED":
                 archivo = _descargar(t["image_urls"][0], f"pedido{pedido_id}-boceto{m['id']}.png")
                 _actualizar(m["id"], estado=estado, progreso=100, archivo=archivo,

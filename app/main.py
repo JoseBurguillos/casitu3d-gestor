@@ -7,6 +7,7 @@ import base64
 import binascii
 import json
 import logging
+import mimetypes
 import time
 from contextlib import asynccontextmanager
 from datetime import date
@@ -18,10 +19,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, config, correos, db, fases, fechas, meshy, shopify, zoho
+from . import auth, config, correos, db, fases, fechas, gmail, meshy, shopify, zoho
 from .fases import ENVIADO, IMPRIMIENDO, PINTANDO, POR_ENVIAR, POR_IMPRIMIR, REVISAR
 
 log = logging.getLogger("casitu3d")
+# Python no conoce estos formatos y los serviría como texto
+for _ext, _tipo in ((".glb", "model/gltf-binary"), (".stl", "model/stl"), (".3mf", "model/3mf")):
+    mimetypes.add_type(_tipo, _ext)
 FASES = fases.NOMBRES
 ESTATICOS = config.BASE / "static"
 
@@ -54,7 +58,7 @@ async def revisar_correo_periodicamente():
     while True:
         await asyncio.sleep(espera)
         espera = config.CORREOS_CADA_MIN * 60
-        if not zoho.configurado():
+        if not correos.configurado():
             continue
         try:
             nuevos = await asyncio.to_thread(correos.sincronizar)
@@ -363,7 +367,8 @@ def modelos(pedido_id: int, _: dict = Depends(socio)):
     if meshy.configurado():
         meshy.actualizar_pendientes(pedido_id)
         _resumen_modelo(pedido_id)
-    return {"modelos": meshy.listar(pedido_id), "configurado": meshy.configurado(), "pedido": db.obtener_pedido(pedido_id)}
+    return {"modelos": [{**m, "filamentos": meshy.filamentos(m)} for m in meshy.listar(pedido_id)],
+            "configurado": meshy.configurado(), "pedido": db.obtener_pedido(pedido_id)}
 
 
 @app.post("/api/pedidos/{pedido_id}/lineas/{linea_id}/boceto")
@@ -396,12 +401,23 @@ def modelo3d(pedido_id: int, linea_id: int, op: OpcionesMeshy | None = None, u: 
 
 
 @app.get("/api/modelos/{mid}/{cual}")
-def archivo_modelo(mid: int, cual: Literal["archivo", "miniatura", "extra", "mf3"], descargar: bool = False, _: dict = Depends(socio)):
+def archivo_modelo(mid: int, cual: Literal["archivo", "miniatura", "extra", "mf3", "color"], descargar: bool = False,
+                   _: dict = Depends(socio)):
+    """color = 3MF pintado con nuestros filamentos para Bambu Studio (se crea la primera vez a partir del GLB)."""
     m = meshy.obtener(mid)
-    nombre = (m or {}).get(cual)
+    nombre = (m or {}).get("archivo" if cual == "color" else cual)
     if not nombre or not (meshy.CARPETA / nombre).exists():
         raise HTTPException(404, "Archivo no disponible")
-    return FileResponse(meshy.CARPETA / nombre, filename=nombre if descargar else None)
+    ruta = meshy.CARPETA / nombre
+    if cual == "color":
+        if m["tipo"] != "modelo":
+            raise HTTPException(404, "Archivo no disponible")
+        try:
+            ruta = meshy.archivo_color(m)
+        except Exception as e:
+            log.exception("No se pudo crear el 3MF en color del modelo %s", mid)
+            raise HTTPException(500, f"No se pudo preparar el archivo para imprimir en color: {e}")
+    return FileResponse(ruta, filename=ruta.name if descargar else None)
 
 
 @app.get("/api/meshy/saldo")
@@ -433,18 +449,19 @@ def _correo(cid: int) -> dict:
 
 @app.get("/api/correos")
 def lista_correos(estado: str | None = None, _: dict = Depends(socio)):
-    return {"correos": correos.listar(estado), "zoho": zoho.configurado(), "ia": correos.ia_configurada()}
+    return {"correos": correos.listar(estado), "zoho": zoho.configurado(), "gmail": gmail.configurado(),
+            "ia": correos.ia_configurada()}
 
 
 @app.post("/api/correos/sincronizar")
 def sincronizar_correos(_: dict = Depends(socio)):
-    if not zoho.configurado():
-        raise HTTPException(400, "Zoho todavía no está conectado")
+    if not correos.configurado():
+        raise HTTPException(400, "Ni Zoho ni Gmail están conectados")
     try:
         nuevos = correos.sincronizar()
     except Exception as e:
-        log.exception("Fallo al traer correos de Zoho")
-        raise HTTPException(502, f"No se pudo hablar con Zoho: {e}")
+        log.exception("Fallo al traer correos")
+        raise HTTPException(502, f"No se pudo traer el correo: {e}")
     return {"nuevos": nuevos}
 
 
