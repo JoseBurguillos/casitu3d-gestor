@@ -91,7 +91,10 @@ def _eventos(con, hoy):
             if (hoy - datetime.fromisoformat(marca).date()).days >= config.AVISO_SIN_MOVIMIENTO_DIAS:
                 yield (f"parado:{pedido}:{p['fase']}:{marca}", "Pedido sin movimiento",
                        f"El pedido #{pedido} lleva varios días en la misma fase.", destino, 0)
-    for c in con.execute("SELECT id FROM correos WHERE estado IN ('nuevo','borrador')"):
+    for c in con.execute("""SELECT id FROM (
+        SELECT id, estado, row_number() OVER (PARTITION BY lower(trim(de))
+            ORDER BY coalesce(enviado_el, fecha) DESC, id DESC) AS turno FROM correos
+        ) WHERE turno=1 AND estado IN ('nuevo','borrador')"""):
         yield (f"correo:{c['id']}", "Nuevo correo en Casi Tú 3D",
                "Tienes un correo para revisar.", f"/panel/correos.html?correo={c['id']}", c["id"])
 

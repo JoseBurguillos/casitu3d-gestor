@@ -12,6 +12,8 @@ Panel de producción para los socios y página de seguimiento para el cliente.
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-dev.txt
 .venv\Scripts\python -m app.demo          # pedidos de ejemplo + usuario de pruebas (datos/CREDENCIALES-DEV.txt)
+npm --prefix web ci
+npm --prefix web run build
 .venv\Scripts\python -m uvicorn app.main:app --reload
 ```
 
@@ -25,7 +27,7 @@ Crear o cambiar la contraseña de un socio:
 
 ## En Railway
 
-1. Nuevo proyecto desde este repositorio. Railway lee `railway.json` y `requirements.txt`.
+1. Nuevo proyecto desde este repositorio. Railway compila el panel de Next.js y React con el `Dockerfile` y sirve la API y el panel desde FastAPI.
 2. Añadir un **volumen** montado en `/data`.
 3. Variables: `SECRET_KEY` (una cadena larga aleatoria), `DATOS_DIR=/data`.
 4. Crear los usuarios desde la consola del servicio: `python -m app.crear_usuario jose "José"`.

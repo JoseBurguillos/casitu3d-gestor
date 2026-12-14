@@ -1,0 +1,27 @@
+
+.login{display:grid;grid-template-columns:1.1fr 1fr;min-height:100vh}
+.show{position:relative;background:radial-gradient(ellipse 55% 35% at 50% 70%,rgba(45,91,255,.32),transparent 70%),linear-gradient(160deg,#18212B,#22303F);color:#fff;overflow:hidden;perspective:900px;cursor:grab;touch-action:none;user-select:none}
+.show:active{cursor:grabbing}
+.show .brand{position:absolute;top:32px;left:36px;padding:0;color:#fff}
+
+.show .fig{top:52%}
+.show .floor{bottom:0;width:760px;margin-left:-380px;height:380px}
+.big{position:absolute;left:36px;right:36px;bottom:36px;margin:0;font-family:var(--f-display);font-weight:800;font-size:clamp(34px,4.4vw,58px);line-height:.98;letter-spacing:-.03em;max-width:12ch}
+.big span{color:#8FA6FF}
+.form-side{display:grid;place-items:center;padding:40px}
+.box{width:100%;max-width:380px}
+.box h1{font-size:36px;margin-bottom:8px}
+.box p.lead{color:var(--muted);margin:0 0 28px}
+label.lbl{display:block;font-weight:600;font-size:13px;margin:0 0 8px}
+.field{display:flex;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:0 6px 0 14px;margin-bottom:16px}
+.field:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+.field.bad{border-color:var(--late);box-shadow:0 0 0 3px var(--late-bg)}
+.field input{flex:1;border:0;outline:0;background:transparent;font:inherit;font-size:16px;padding:13px 0;color:var(--ink)}
+.eyebtn{border:0;background:none;color:var(--muted);font-size:12.5px;font-weight:600;padding:8px}
+.err{min-height:20px;margin:-6px 0 0;color:var(--late);font-size:13px}
+.check{display:flex;align-items:center;gap:9px;margin:12px 0 22px;color:var(--muted);font-size:13.5px}
+.check input{width:16px;height:16px;accent-color:var(--accent)}
+.box .btn{width:100%;padding:13px;font-size:15px}
+.shake{animation:shake .35s}
+@keyframes shake{25%{transform:translateX(-6px)}50%{transform:translateX(5px)}75%{transform:translateX(-3px)}}
+@media (max-width:820px){.login{grid-template-columns:1fr}.show{height:300px}.big{font-size:30px}}

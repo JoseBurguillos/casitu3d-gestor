@@ -51,7 +51,7 @@ function controlesPwa() {
     };
   }
   if (tarjetaAvisos) return;
-  const main = document.querySelector('.main');
+  const main = document.getElementById('pwa-inicio');
   if (!main) return;
 
   tarjetaAvisos = document.createElement('section');

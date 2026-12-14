@@ -17,7 +17,7 @@ Desde entonces, cada vez que haya cambios basta con `git push` y Railway se actu
 ## 2. Railway (cuenta de tu socio)
 1. **New Project → Deploy from GitHub repo** → elegir `casitu3d-gestor`.
    Si no aparece, en Railway: *Configure GitHub App* y dar acceso a ese repositorio.
-2. Railway detecta Python y usa `railway.json`. El primer despliegue fallará por falta de variables: es normal.
+2. Railway compila Next.js y Python con el `Dockerfile` y usa `railway.json`. El primer despliegue fallará por falta de variables: es normal.
 3. **Volumen** (para que los pedidos no se borren en cada actualización):
    en el servicio → clic derecho / **+ New → Volume** → *Mount path*: `/data`.
 4. **Variables** (pestaña *Variables* → *Raw Editor*): copia el contenido de

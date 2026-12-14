@@ -11,7 +11,7 @@ const FASES = [
 ];
 const MESES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
 const MESES_L = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
-const HOY = new Date(); HOY.setHours(12,0,0,0);
+const hoyMadrid = () => new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Madrid'}).format(new Date());
 const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 
 let pedidos = [], yo = null;
@@ -67,13 +67,13 @@ async function cerrarSesion(){
 // --- Utilidades -----------------------------------------------------------
 const get = id => pedidos.find(p => p.id === +id);
 const fechaDe = f => new Date(f+'T12:00:00');
-const dias = f => Math.round((fechaDe(f) - HOY) / 864e5);
+const dias = f => Math.round((fechaDe(f) - fechaDe(hoyMadrid())) / 864e5);
 const fecha = f => { const d = fechaDe(f); return d.getDate()+' '+MESES[d.getMonth()]; };
 const fechaL = f => { const d = fechaDe(f); return d.getDate()+' de '+MESES_L[d.getMonth()]; };
 const euros = n => (n || 0).toLocaleString('es-ES',{minimumFractionDigits:2})+' €';
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
-const hoyTexto = () => cap(HOY.toLocaleDateString('es-ES',{weekday:'long', day:'numeric', month:'long'}));
+const hoyTexto = () => cap(fechaDe(hoyMadrid()).toLocaleDateString('es-ES',{weekday:'long', day:'numeric', month:'long'}));
 const POR_ENVIAR = 4, ENVIADO = 5;   // índices de FASES
 const activos = () => pedidos.filter(p => p.fase < ENVIADO);
 
@@ -99,11 +99,6 @@ function accionDe(p){
 }
 function enlacePedidoShopify(p, clase, texto = 'Ir al pedido de Shopify'){
   return `<a class="${clase}" href="/api/pedidos/${p.id}/abrir-shopify" target="_blank" rel="noopener noreferrer">${esc(texto)}</a>`;
-}
-function botonAccion(p){
-  const a = accionDe(p); if (!a) return '';
-  if (a.tipo === 'shopify') return enlacePedidoShopify(p, 'action', a.txt);
-  return `<button class="action ${a.tipo==='revisar'?'':'next'}" data-accion="${p.id}" ${a.tipo==='espera'?'disabled':''}>${esc(a.txt)}</button>`;
 }
 function ejecutarAccion(id){
   const p = get(id), a = accionDe(p); if (!a) return;
@@ -136,29 +131,6 @@ async function reintentarShopify(id){
 }
 
 // --- Menú lateral ---------------------------------------------------------
-function pintarMenu(){
-  const side = document.getElementById('side'); if (!side) return;
-  const pag = document.body.dataset.page;
-  const revisar = pedidos.filter(p => p.modelo === 'revisar' && p.fase === 0).length;
-  const hoy = activos().filter(p => dias(p.limite) <= 0).length;
-  const L = (href,k,txt,extra='') => `<a href="${href}" ${pag===k?'aria-current="page"':''}>${txt}${extra?`<small>${extra}</small>`:''}</a>`;
-  side.innerHTML = `
-    <div class="brand"><img class="brand-logo" src="/marca/logo.png" alt="Casi Tú 3D"></div>
-    <nav class="nav">
-      ${L('tablero.html','tablero','Tablero', revisar ? `${revisar} por revisar` : '')}
-      ${L('pendientes.html','pendientes','Pendientes', String(activos().length))}
-      ${L('calendario.html','calendario','Calendario', hoy ? `${hoy} para hoy` : '')}
-      ${L('correos.html','correos','Correos', window.correosPorRevisar ? `${window.correosPorRevisar} por revisar` : '')}
-    </nav>
-    <div class="side-foot">
-      ${yo ? `<span>Hola, ${esc(yo.nombre)}</span>` : ''}
-      <a class="linkbtn" href="/seguimiento" target="_blank" rel="noopener">Ver página de seguimiento</a>
-      <div id="pwa-opciones"></div>
-      <button class="linkbtn" onclick="cerrarSesion()">Cerrar sesión</button>
-    </div>`;
-  controlesPwa();
-}
-
 // --- Ficha del pedido -----------------------------------------------------
 let abierto = null;
 function montarFicha(){
@@ -257,11 +229,6 @@ function miniatura(l){
   return esUrl(origen) ? '<img class="foto-producto" src="' + esc(origen) + '" alt="' + esc(l.producto)
     + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '';
 }
-function miniaturasPedido(p){
-  const fotos = p.lineas.slice(0,4).map(miniatura).filter(Boolean);
-  return fotos.length ? '<div class="fotos-producto">' + fotos.join('') + '</div>' : '';
-}
-
 async function cambiarFaseLinea(pid, lid, valor) {
   try {
     const p = await api('/api/pedidos/' + pid + '/lineas/' + lid + '/estado',{method:'PUT',
@@ -395,13 +362,11 @@ function figura(p, figId='fig', stageId='stage'){
 
 let tt; function toast(m, ms = 2600){ const t = document.getElementById('toast'); if (!t) return; t.textContent = m; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), ms); }
 
-// Arranque de las páginas del panel: cargar datos del servidor y pintar.
-if (document.body.dataset.page !== 'login'){
-  montarFicha();
-  document.addEventListener('DOMContentLoaded', () =>
-    cargar().then(() => {
-      window.renderPagina?.();
-      const pendiente = new URLSearchParams(location.search).get('pedido') || sessionStorage.getItem('abrir');          // venir desde Correos -> "Ver pedido"
-      if (pendiente && get(pendiente)) { sessionStorage.removeItem('abrir'); abrir(pendiente); }
-    }).catch(e => toast(e.message)));
-}
+
+// Interfaz entre las vistas React y las herramientas de edición del taller.
+window.taller = {
+  api, cargar, abrir, montarFicha, cerrarSesion, controlesPwa, figura, toast,
+  mover, ejecutarAccion, accionDe, plazo, fecha, dias, fotosDeCliente,
+  fases: FASES,
+  estado: () => ({ pedidos: [...pedidos], usuario: yo }),
+};

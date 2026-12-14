@@ -30,6 +30,7 @@ from .fases import ENVIADO, IMPRIMIENDO, PINTANDO, POR_ENVIAR, POR_IMPRIMIR, REV
 log = logging.getLogger("casitu3d")
 FASES = fases.NOMBRES
 ESTATICOS = config.BASE / "static"
+WEB = config.RAIZ / "web" / "out"
 
 
 @asynccontextmanager
@@ -856,6 +857,20 @@ def _correo(cid: int) -> dict:
     return c
 
 
+@app.get("/api/conversaciones")
+def bandeja(_: dict = Depends(socio)):
+    return {"conversaciones": correos.conversaciones(), "zoho": zoho.configurado(), "ia": correos.ia_configurada()}
+
+
+@app.get("/api/conversaciones/{cid}")
+def ver_conversacion(cid: int, _: dict = Depends(socio)):
+    if not correos.obtener(cid):
+        raise HTTPException(404, "La conversación no existe")
+    hilo = correos.detalle(cid)
+    hilo["actual"] = _correo(hilo["id"])
+    return hilo
+
+
 @app.get("/api/correos")
 def lista_correos(estado: str | None = None, _: dict = Depends(socio)):
     return {"correos": correos.listar(estado), "zoho": zoho.configurado(), "ia": correos.ia_configurada()}
@@ -885,6 +900,8 @@ def regenerar_borrador(cid: int, _: dict = Depends(socio)):
     _correo(cid)
     try:
         correos.preparar_borrador(cid)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
     except Exception as e:
         log.exception("Fallo al preparar el borrador %s", cid)
         raise HTTPException(502, f"La IA no pudo preparar el borrador: {e}")
@@ -892,13 +909,16 @@ def regenerar_borrador(cid: int, _: dict = Depends(socio)):
 
 
 class TextoCorreo(BaseModel):
-    texto: str = Field(min_length=2, max_length=20000)
+    texto: str = Field(max_length=20000)
 
 
 @app.put("/api/correos/{cid}/borrador")
 def guardar_borrador(cid: int, t: TextoCorreo, _: dict = Depends(socio)):
     _correo(cid)
-    correos.actualizar(cid, borrador=t.texto)
+    try:
+        correos.editar_borrador(cid, t.texto)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
     return _correo(cid)
 
 
@@ -952,7 +972,10 @@ def ver_adjunto(aid: int, descargar: bool = False, _: dict = Depends(socio)):
 @app.post("/api/correos/{cid}/descartar")
 def descartar_correo(cid: int, u: dict = Depends(socio)):
     _correo(cid)
-    correos.actualizar(cid, estado="descartado", revisado_por=u["nombre"])
+    try:
+        correos.descartar(cid, u["nombre"])
+    except ValueError as e:
+        raise HTTPException(409, str(e))
     return _correo(cid)
 
 
@@ -1020,4 +1043,13 @@ def manifiesto_panel():
 
 
 app.mount("/marca", StaticFiles(directory=ESTATICOS / "marca"), name="marca")
+@app.get("/panel/")
+@app.get("/panel/{pagina}.html")
+def pagina_panel(pagina: str = "index"):
+    if pagina not in {"index", "tablero", "pendientes", "calendario", "correos"}:
+        raise HTTPException(404)
+    return FileResponse(WEB / f"{pagina}.html")
+
+
+app.mount("/panel/_next", StaticFiles(directory=WEB / "_next", check_dir=False), name="next")
 app.mount("/panel", StaticFiles(directory=ESTATICOS / "panel", html=True), name="panel")
